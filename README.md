@@ -67,7 +67,7 @@ small machines: modelfit keeps the always-used parts on the GPU and the rarely-u
 | command | what it does |
 |---|---|
 | `modelfit recommend` | Ranks Hugging Face GGUF models for your machine. It reads only headers (a few MB per model, cached) and picks the best-quality compression up to Q6_K that fits and reaches `--min-speed` (default 10 tok/s). Use `--repo user/name-GGUF` to check specific repos. |
-| `modelfit run MODEL` | Plans and starts `llama-server`. MODEL can be a `.gguf` file, an Ollama model name (e.g. `qwen3:8b`), or `hf:user/repo:QUANT`. Use `--ctx 32768` for a longer context, `--dry-run` to only print the command, and put extra llama-server flags after `--`. |
+| `modelfit run MODEL` | Plans and starts `llama-server` (llama.cpp by default; `--engine ik` uses [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) if installed). Models with MTP heads get speculative decoding automatically (`--mtp off` to disable). MODEL can be a `.gguf` file, an Ollama model name (e.g. `qwen3:8b`), or `hf:user/repo:QUANT`. Use `--ctx 32768` for a longer context, `--dry-run` to only print the command, and put extra llama-server flags after `--`. |
 | `modelfit plan MODEL` | Prints the plan (memory, speed, maximum context) and the llama-server command. |
 | `modelfit ollama` | Plans every model installed in Ollama. |
 | `modelfit probe` | Measures this machine's real speeds once (~70 s, needs a small local model) and saves them; estimates for this machine then use your numbers instead of defaults. |

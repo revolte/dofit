@@ -1,0 +1,86 @@
+"""Inference engines modelfit can launch, and their engine-specific flags.
+
+Two llama-server flavours are supported:
+  - llama.cpp            https://github.com/ggml-org/llama.cpp
+  - ik_llama.cpp (ik)    https://github.com/ikawrakow/ik_llama.cpp  (faster CPU expert
+                         maths: +75% prompt and +20% generation speed on a 6 GB GPU)
+
+llama.cpp is the default. Measured 2026-11-30 (Qwen3.6-35B-A3B, RTX 4050 6 GB, 14 GB RAM),
+translating a 20-page brochure: llama.cpp 475 s, llama.cpp+MTP 467 s, ik+MTP 474 s.
+ik reads faster but, on hybrid models (Qwen3.5/3.6, Qwen3-Next), does not reuse the
+cached prompt prefix between requests, so it re-reads shared instructions and whole chat
+histories; that cancels its gain on real workloads. Use --engine ik for long one-shot
+prompts. (On a 4-page sample ik+MTP was -30%, which did not hold on the full document.)
+
+Both speak the same OpenAI-compatible API, so everything above `run` is unchanged.
+"""
+import os
+import shutil
+import subprocess
+
+IK_DIRS = ["~/ik_llama.cpp/build/bin", "~/llm-tools/ik_llama.cpp/build/bin"]
+LLAMA_DIRS = ["~/llama.cpp/build/bin", "~/llm-tools/llama.cpp/build/bin"]
+_HELP = {}
+
+
+def server_help(path):
+    if path not in _HELP:
+        try:
+            _HELP[path] = subprocess.run([path, "--help"], capture_output=True, text=True,
+                                         timeout=30).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            _HELP[path] = ""
+    return _HELP[path]
+
+
+def kind_of(path):
+    """'ik' or 'llama.cpp', from the server's own --help."""
+    h = server_help(path)
+    return "ik" if ("--no-fused-moe" in h or "-fmoe" in h) else "llama.cpp"
+
+
+def _executable(p):
+    p = os.path.expanduser(p)
+    return p if os.path.isfile(p) and os.access(p, os.X_OK) else None
+
+
+def find_engines(explicit=None):
+    """[(kind, path)] best first: llama.cpp, then ik_llama.cpp (see module notes)."""
+    if explicit:
+        p = _executable(explicit)
+        return [(kind_of(p), p)] if p else []
+    found = []
+    for env, dirs in (("MODELFIT_IK_SERVER", IK_DIRS), ("MODELFIT_LLAMA_SERVER", LLAMA_DIRS)):
+        cands = [os.environ.get(env)] + [d + "/llama-server" for d in dirs]
+        if env == "MODELFIT_LLAMA_SERVER":
+            cands.insert(1, shutil.which("llama-server"))
+        for c in cands:
+            p = c and _executable(c)
+            if p and p not in [f[1] for f in found]:
+                found.append((kind_of(p), p))
+                break
+    found.sort(key=lambda e: e[0] != "llama.cpp")
+    return found
+
+
+def supports_mtp(path):
+    h = server_help(path)
+    return "draft-mtp" in h or ("--spec-type" in h and "mtp" in h)
+
+
+def engine_args(kind, path, plan, mtp):
+    """Extra (args, env) for this engine on top of the plan's common flags."""
+    args, env = [], {}
+    h = server_help(path)
+    if kind == "ik":
+        args.append("--jinja")              # model's own chat template (honours enable_thinking)
+        if plan.n_cpu_moe or plan.ram_bytes:
+            # ik copies RAM-side weights into pinned memory by default: on a small-RAM
+            # machine that is the whole model at once and the OOM killer stops it.
+            env["GGML_CUDA_NO_PINNED"] = "1"
+    elif "--fit" in h:
+        args += ["--fit", "off"]           # modelfit already decided the fit
+    if mtp:
+        args += (["--spec-type", "mtp:n_max=3"] if kind == "ik"
+                 else ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"])
+    return args, env

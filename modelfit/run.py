@@ -1,7 +1,11 @@
 """Plan and launch a model with llama-server in one command.
 
   modelfit run <model.gguf | ollama-name | hf:repo:QUANT> [--ctx N] [--port 8080] [--dry-run]
+                          [--engine auto|ik|llama.cpp] [--mtp auto|on|off]
                           [-- extra llama-server flags]
+
+The engine is llama.cpp; --engine ik uses ik_llama.cpp if installed (see engines.py
+for measurements). Models that ship MTP heads get speculative decoding automatically.
 
 Memory is measured right before launch (free RAM/VRAM move a lot). If the GPU
 still runs out of memory while loading, the plan backs off one step (fewer GPU
@@ -15,8 +19,8 @@ import subprocess
 import sys
 import time
 
-from . import hardware, hf, planner
-from .bench import _get, _supports, find_server
+from . import engines, hardware, hf, planner
+from .bench import _get, find_server
 from .cli import gb, resolve
 from .gguf_reader import read_gguf
 
@@ -24,6 +28,7 @@ MiB = 1024 ** 2
 LOG_DIR = os.path.expanduser("~/.cache/modelfit")
 OOM_MARKERS = ("out of memory", "cudaMalloc failed", "failed to allocate",
                "unable to allocate", "ErrorOutOfDeviceMemory", "failed to load model")
+BIND_MARKERS = ("couldn't bind", "address already in use", "failed to bind")
 
 
 def back_off(p, hw, plan):
@@ -55,10 +60,11 @@ def describe(p, plan):
         print(f"  note   : {n}")
 
 
-def launch(cmd, log_path, port, host, timeout=900):
+def launch(cmd, log_path, port, host, timeout=900, env=None):
     """Start llama-server; return (proc, None) once healthy or (proc, log tail)."""
     log = open(log_path, "w")
-    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                            env=dict(os.environ, **(env or {})))
     t0 = time.time()
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     while True:
@@ -96,7 +102,11 @@ def main(argv=None):
                     metavar="MB", help="GPU memory to leave free (default %(default)s)")
     ap.add_argument("--retries", type=int, default=4,
                     help="back-off steps to try if the GPU runs out of memory")
-    ap.add_argument("--server", help="path to llama-server")
+    ap.add_argument("--server", help="path to llama-server (llama.cpp or ik_llama.cpp)")
+    ap.add_argument("--engine", choices=["auto", "ik", "llama.cpp"], default="auto",
+                    help="auto: llama.cpp, falling back to ik_llama.cpp")
+    ap.add_argument("--mtp", choices=["auto", "on", "off"], default="auto",
+                    help="speculative decoding with the model's MTP heads (auto: when present)")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and command only")
     a = ap.parse_args(argv)
 
@@ -109,7 +119,15 @@ def main(argv=None):
         path = f"{variant.repo}/{variant.files[0][0]}"
     else:
         path = resolve(a.model)
-    server = None if a.dry_run else find_server(a.server)
+    found = engines.find_engines(a.server)
+    if a.engine != "auto":
+        found = [e for e in found if e[0] == a.engine]
+    if not found:
+        if a.dry_run:
+            found = [("llama.cpp", "llama-server")]
+        else:
+            find_server(a.server)              # prints install instructions and exits
+            sys.exit(f"no {a.engine} llama-server found")
     hw = hardware.detect()
     planner.load_calibration(hardware.machine_id(hw))
     threads = a.threads or hw.cpu_threads
@@ -117,8 +135,12 @@ def main(argv=None):
         p, _ = hf.fetch_profile(variant)  # exact plan from the remote header
     else:
         p = planner.profile(read_gguf(path))
-    plan, _ = planner.make_plan(p, hw, n_ctx=a.ctx, kv_type=a.kv,
-                                vram_reserve=a.vram_reserve * MiB)
+    kind, server = found[0]
+    mtp = a.mtp == "on" or (a.mtp == "auto" and p.n_nextn > 0 and engines.supports_mtp(server))
+    reserve = a.vram_reserve * MiB
+    if mtp:   # the MTP layer is loaded on the GPU on top of the plan
+        reserve += int(p.total_bytes * p.n_nextn / max(1, p.n_layers + p.n_nextn))
+    plan, _ = planner.make_plan(p, hw, n_ctx=a.ctx, kv_type=a.kv, vram_reserve=reserve)
 
     print(f"modelfit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     free = f"RAM {gb(hw.ram_available)} free"
@@ -126,6 +148,8 @@ def main(argv=None):
         free += f", GPU {gb(hw.vram_free)} free"
     print(f"  machine: {free}, {threads} threads | speed calibration: {planner.CAL['source']}")
     describe(p, plan)
+    print(f"  engine : {'ik_llama.cpp' if kind == 'ik' else 'llama.cpp'} ({server})"
+          + ("  + MTP speculative decoding" if mtp else ""))
     if plan.disk_streaming and not p.is_moe:
         print("  WARNING: this model is larger than your free memory and will run very "
               "slowly. Consider a smaller quantization.")
@@ -134,33 +158,46 @@ def main(argv=None):
         args = pl.server_args(path, threads)
         if variant:  # llama-server downloads (and caches) the exact file itself
             args = ["-hf", variant.repo, "-hff", variant.files[0][0]] + args[2:]
-        cmd = [server or "llama-server"] + args
-        cmd += ["--host", a.host, "--port", str(a.port)]
-        if server and _supports(server, "--fit"):
-            cmd += ["--fit", "off"]  # we already decided the fit
-        return cmd + extra
+        more, env = engines.engine_args(kind, server, pl, mtp)
+        cmd = [server] + args + ["--host", a.host, "--port", str(a.port)] + more
+        return cmd + extra, env
 
     if a.dry_run:
-        print("  command:", shlex.join(command(plan)))
+        cmd, env = command(plan)
+        print("  command:", " ".join([f"{k}={v}" for k, v in env.items()] + [shlex.join(cmd)]))
         return 0
 
     os.makedirs(LOG_DIR, exist_ok=True)
     log_path = os.path.join(LOG_DIR, "llama-server.log")
-    for attempt in range(a.retries + 1):
-        cmd = command(plan)
-        print(f"Starting llama-server (log: {log_path}) ...", flush=True)
+    attempt, bind_waits = 0, 0
+    while True:
+        cmd, env = command(plan)
+        print(f"Starting {kind} llama-server (log: {log_path}) ...", flush=True)
         t0 = time.time()
         if variant and attempt == 0:
             print(f"  (first run downloads {variant.size / 1e9:.1f} GB into the Hugging Face cache (~/.cache/huggingface/hub); "
                   f"progress in the log)", flush=True)
         proc, failure = launch(cmd, log_path, a.port, a.host,
-                               timeout=6 * 3600 if variant else 900)
+                               timeout=6 * 3600 if variant else 900, env=env)
         if failure is None:
             break
-        if not any(m.lower() in failure.lower() for m in OOM_MARKERS):
+        low = failure.lower()
+        if any(m in low for m in BIND_MARKERS) and bind_waits < 12:
+            bind_waits += 1   # a server that just stopped can hold the port ~1 minute
+            print(f"  port {a.port} is still being released; waiting ...", flush=True)
+            time.sleep(5)
+            continue
+        if not any(m.lower() in low for m in OOM_MARKERS):
+            if len(found) > 1:   # e.g. ik_llama.cpp cannot load this model: fall back
+                print(f"  {kind} failed to start; trying {found[1][0]} instead")
+                found.pop(0)
+                kind, server = found[0]
+                mtp = mtp and engines.supports_mtp(server)
+                continue
             print("llama-server failed to start:\n" + failure[-1500:])
             return 1
-        smaller = back_off(p, hw, plan) if attempt < a.retries else None
+        attempt += 1
+        smaller = back_off(p, hw, plan) if attempt <= a.retries else None
         if smaller is None:
             print("Out of GPU memory and nothing left to move off the GPU. "
                   "Try --ctx with a smaller value or a smaller model.\n" + failure[-800:])
