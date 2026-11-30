@@ -1,0 +1,208 @@
+"""Read GGUF model headers straight from Hugging Face without downloading models.
+
+Only the first few MB of each file (metadata + tensor table) are fetched with HTTP
+range requests; parsed profiles are cached in ~/.cache/modelfit/hf.
+"""
+import dataclasses
+import io
+import json
+import os
+import re
+import urllib.parse
+import urllib.request
+
+from . import planner
+from .gguf_reader import read_gguf_stream
+
+HF = "https://huggingface.co"
+CACHE = os.path.expanduser("~/.cache/modelfit/hf")
+UA = {"User-Agent": "modelfit/0.1"}
+BLOCK = 2 << 20  # fetch headers in 2 MiB ranges
+
+QUANT_RE = re.compile(
+    r"(UD-)?(IQ\d_[A-Z]+(?:_[A-Z]+)?|Q\d_K(?:_[A-Z]+)?|Q\d_\d|TQ\d_\d|MXFP4(?:_MOE)?|BF16|F16|F32)",
+    re.IGNORECASE)
+SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+
+
+def _get_json(path, params=None):
+    url = f"{HF}{path}" + (f"?{urllib.parse.urlencode(params, doseq=True)}" if params else "")
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
+        return json.load(r)
+
+
+class RangeFile(io.RawIOBase):
+    """Seekable read-only view of a remote file, fetched lazily in blocks."""
+
+    def __init__(self, url, size):
+        self.url, self.size, self.pos = url, size, 0
+        self.blocks = {}
+        self.fetched = 0
+
+    def _block(self, i):
+        if i not in self.blocks:
+            start = i * BLOCK
+            end = min(self.size, start + BLOCK) - 1
+            req = urllib.request.Request(self.url, headers={**UA, "Range": f"bytes={start}-{end}"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                if r.status != 206:
+                    raise OSError(f"server ignored range request ({r.status}) for {self.url}")
+                self.blocks[i] = r.read()
+            self.fetched += len(self.blocks[i])
+        return self.blocks[i]
+
+    def read(self, n=-1):
+        if n < 0:
+            n = self.size - self.pos
+        out = bytearray()
+        while n > 0 and self.pos < self.size:
+            blk = self._block(self.pos // BLOCK)
+            off = self.pos % BLOCK
+            chunk = blk[off:off + n]
+            out += chunk
+            self.pos += len(chunk)
+            n -= len(chunk)
+        return bytes(out)
+
+    def seek(self, off, whence=io.SEEK_SET):
+        self.pos = {io.SEEK_SET: off, io.SEEK_CUR: self.pos + off,
+                    io.SEEK_END: self.size + off}[whence]
+        return self.pos
+
+    def tell(self):
+        return self.pos
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+
+@dataclasses.dataclass
+class Variant:
+    repo: str
+    quant: str          # e.g. Q4_K_M, UD-Q3_K_XL, IQ2_XXS
+    files: list         # [(path, size)], shards in order
+    size: int
+    stem: str = ""      # file name without quant/shard parts (model family)
+
+    @property
+    def name(self):
+        return f"{self.repo}:{self.quant}"
+
+
+# Files that ship next to a model but are not "the model": speculative-decoding
+# drafters, vision projectors, tokenizer-only files, steering vectors, ...
+HELPER_WORDS = ("mmproj", "draft", "dflash", "eagle", "refusal", "vocab", "imatrix",
+                "lora", "adapter", "projector")
+
+
+def _stem(path, quant_match):
+    name = SHARD_RE.sub(".gguf", os.path.basename(path))[:-5]
+    if quant_match:
+        name = name[:quant_match.start()] + name[quant_match.end():]
+    return re.sub(r"[-_.]+$", "", re.sub(r"[-_.]{2,}", "-", name)).lower()
+
+
+def list_variants(repo, all_families=False):
+    """GGUF quantization variants of a repo's main model, smallest first.
+    Helper files are skipped; when a repo holds several model families (e.g. a
+    'noMTP' build next to the normal one), the family with the most
+    quantizations (then the plainest name) is the main one."""
+    tree = _get_json(f"/api/models/{repo}/tree/main", {"recursive": "true"})
+    groups = {}
+    for f in tree:
+        path = f["path"]
+        if not path.endswith(".gguf"):
+            continue
+        if any(w in path.lower() for w in HELPER_WORDS):
+            continue
+        size = (f.get("lfs") or {}).get("size", f.get("size", 0))
+        base = os.path.basename(path)
+        matches = list(QUANT_RE.finditer(base))
+        m = matches[-1] if matches else None
+        quant = m.group(0).upper() if m else base[:-5]
+        stem = _stem(path, m)
+        groups.setdefault((stem, quant), []).append((path, size))
+    variants = [Variant(repo, q, sorted(files), sum(sz for _, sz in files), stem)
+                for (stem, q), files in groups.items()]
+    if not all_families and variants:
+        fam = {}
+        for v in variants:
+            fam.setdefault(v.stem, []).append(v)
+        if max(len(vs) for vs in fam.values()) > 1:
+            main = max(fam, key=lambda st: (len(fam[st]), -len(st)))
+            variants = fam[main]
+        # else: one file per family (e.g. "-L"/"-M"/"-S" builds) = sizes of one model
+    return sorted(variants, key=lambda v: v.size)
+
+
+def _url(repo, path):
+    return f"{HF}/{repo}/resolve/main/{urllib.parse.quote(path)}"
+
+
+def _cache_path(variant):
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", f"{variant.repo}__{variant.stem}__{variant.quant}")
+    return os.path.join(CACHE, safe + ".json")
+
+
+def fetch_profile(variant):
+    """Exact ModelProfile of a variant, read from its remote header(s). Cached."""
+    cp = _cache_path(variant)
+    if os.path.exists(cp):
+        with open(cp) as f:
+            d = json.load(f)
+        if d.get("_size") == variant.size:
+            d.pop("_size")
+            return planner.ModelProfile(**d), 0
+    fetched, model = 0, None
+    for path, size in variant.files:
+        rf = RangeFile(_url(variant.repo, path), size)
+        m = read_gguf_stream(rf, size, f"{variant.repo}/{path}")
+        fetched += rf.fetched
+        if model is None:
+            model = m
+        else:  # later shards: add their tensors (sizes already per-shard)
+            model.tensors.extend(m.tensors)
+    prof = planner.profile(model)
+    prof.name = model.metadata.get("general.name") or variant.repo.split("/")[-1]
+    os.makedirs(CACHE, exist_ok=True)
+    with open(cp, "w") as f:
+        json.dump({**dataclasses.asdict(prof), "_size": variant.size}, f)
+    return prof, fetched
+
+
+def scaled_profile(ref, ref_variant, variant):
+    """Estimate another quantization of the same model by scaling weight sizes.
+    Architecture (layers, KV cache, experts) is identical; only weight bytes change."""
+    f = variant.size / max(1, ref_variant.size)
+    return dataclasses.replace(
+        ref, quant=variant.quant,
+        layer_bytes=[int(b * f) for b in ref.layer_bytes],
+        layer_expert_bytes=[int(b * f) for b in ref.layer_expert_bytes],
+        embd_bytes=int(ref.embd_bytes * f), output_bytes=int(ref.output_bytes * f),
+        max_expert_tensor=int(ref.max_expert_tensor * f))
+
+
+def search_repos(search=None, limit=20):
+    params = {"filter": "gguf", "pipeline_tag": "text-generation", "sort": "downloads",
+              "direction": "-1", "limit": str(limit)}
+    if search:
+        params["search"] = search
+    return [m["id"] for m in _get_json("/api/models", params)]
+
+
+def find_variant(spec):
+    """'user/repo:QUANT' (or 'user/repo' -> Q4_K_M or the closest) to a Variant."""
+    repo, _, quant = spec.partition(":")
+    variants = list_variants(repo)
+    if not variants:
+        raise ValueError(f"no GGUF model files in {repo}")
+    if not quant:
+        quant = "Q4_K_M"
+    for v in variants:
+        if v.quant.upper() == quant.upper():
+            return v
+    raise ValueError(f"{repo} has no {quant}; available: "
+                     + ", ".join(v.quant for v in variants))

@@ -1,0 +1,176 @@
+"""modelfit: figure out how to run a big GGUF model on the memory you have.
+
+Usage:
+  modelfit plan  <model.gguf | ollama-name> [--ctx N] [--ram GB --vram GB]
+  modelfit ollama            # plan every locally installed Ollama model
+  modelfit hw                # show detected hardware
+  modelfit probe             # measure this machine's speed (~70 s)
+  modelfit run <model>       # plan + launch llama-server in one command
+  modelfit recommend         # which Hugging Face models fit this machine
+  modelfit bench <model>     # predicted vs measured, for developers
+"""
+import argparse
+import json
+import os
+import sys
+
+from . import __version__, hardware, planner
+from .gguf_reader import read_gguf
+
+GiB = 1024 ** 3
+OLLAMA_DIRS = [os.path.expanduser("~/.ollama/models"), "/usr/share/ollama/.ollama/models",
+               os.environ.get("OLLAMA_MODELS", "")]
+
+
+def ollama_models():
+    """Yield (name, gguf_blob_path) for installed Ollama models."""
+    for root in filter(None, OLLAMA_DIRS):
+        mdir = os.path.join(root, "manifests")
+        if not os.path.isdir(mdir):
+            continue
+        for dirpath, _, files in os.walk(mdir):
+            for f in files:
+                try:
+                    with open(os.path.join(dirpath, f)) as fh:
+                        manifest = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                for layer in manifest.get("layers", []):
+                    if layer.get("mediaType") == "application/vnd.ollama.image.model":
+                        blob = os.path.join(root, "blobs", layer["digest"].replace(":", "-"))
+                        rel = os.path.relpath(os.path.join(dirpath, f), mdir).split(os.sep)
+                        yield f"{rel[-2]}:{rel[-1]}", blob
+
+
+GGUF_CACHES = [os.environ.get("HF_HUB_CACHE") or os.path.join(
+                   os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub"),
+               os.environ.get("LLAMA_CACHE") or os.path.expanduser("~/.cache/llama.cpp")]
+
+
+def cached_gguf_models():
+    """Yield (name, path) for GGUF files downloaded by Hugging Face tools or llama.cpp
+    (including `modelfit run hf:...`). Shards other than the first are skipped."""
+    for root in GGUF_CACHES:
+        if not os.path.isdir(root):
+            continue
+        for dirpath, _, files in os.walk(root, followlinks=False):
+            for f in files:
+                if not f.endswith(".gguf") or "mmproj" in f.lower():
+                    continue
+                if "-of-" in f and "-00001-of-" not in f:
+                    continue
+                path = os.path.join(dirpath, f)
+                if os.path.isfile(path):  # HF snapshots are symlinks into blobs/
+                    yield f[:-5], path
+
+
+def local_models():
+    """All local GGUF models: Ollama, then the download caches."""
+    yield from ollama_models()
+    yield from cached_gguf_models()
+
+
+def resolve(model_arg):
+    if os.path.isfile(model_arg):
+        return model_arg
+    for name, path in local_models():
+        if name == model_arg or name.split(":")[0] == model_arg:
+            return path
+    sys.exit(f"model not found: {model_arg} (give a .gguf path, an Ollama name, "
+             f"or use `modelfit run hf:<repo>:<quant>` to download one)")
+
+
+def gb(x):
+    return f"{x / GiB:.2f} GB"
+
+
+def show_hw(hw):
+    print(f"RAM: {gb(hw.ram_total)} total, {gb(hw.ram_available)} available | "
+          f"CPU threads: {hw.cpu_threads}")
+    for g in hw.gpus or []:
+        print(f"GPU: {g.name} ({g.backend}) {gb(g.vram_free)} free / {gb(g.vram_total)}")
+    if not hw.gpus:
+        print("GPU: none detected (CPU-only plan)")
+
+
+def show_plan(path, hw, ctx, kv, label=None):
+    p = planner.profile(read_gguf(path))
+    best, _ = planner.make_plan(p, hw, n_ctx=ctx, kv_type=kv)
+    moe = f", MoE {p.n_expert_used}/{p.n_expert} experts" if p.is_moe else ""
+    print(f"\n=== {label or p.name}  [{p.arch}, {p.n_params_b:.1f}B params, "
+          f"{p.quant}, {gb(p.total_bytes)}{moe}]")
+    print(f"  strategy : {best.strategy}")
+    print(f"  context  : {best.n_ctx} tokens, KV cache {best.kv_type}")
+    ws = best.breakdown.get("ram_working_set", best.ram_bytes)
+    ram = gb(best.ram_bytes) if ws >= best.ram_bytes else (
+        f"{gb(ws)} working set ({gb(best.ram_bytes)} mapped from disk)")
+    print(f"  GPU use  : {gb(best.gpu_bytes)}   RAM use: {ram}")
+    lo, hi = planner.speed_range(best)
+    print(f"  speed    : ~{best.est_tok_s:.1f} tok/s at chat start (likely {lo:.0f}-{hi:.0f}), "
+          f"~{best.est_tok_s_long:.1f} tok/s at {planner.DEPTH_LONG // 1024}k context")
+    if hw.gpus:
+        mc = planner.max_context(p, hw)
+        print(f"  max ctx fully on GPU (q8_0 KV): {mc or 'does not fit'}")
+    for n in best.notes:
+        print(f"  note     : {n}")
+    print(f"  run      : {best.llama_args(path, hw.cpu_threads)}")
+
+
+SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "translate": "translate"}
+HELP = {"plan": "show the best way to run one model on this (or another) machine",
+        "ollama": "plan every installed Ollama model",
+        "hw": "show detected hardware",
+        "run": "plan and start a model with llama-server (local file, Ollama, or hf:repo:quant)",
+        "recommend": "rank Hugging Face models that fit this machine",
+        "probe": "measure this machine's speed once (~70 s) for better estimates",
+        "bench": "measure a plan against llama-server (for developers)",
+        "translate": "translate a PDF with a local model, keeping its layout (needs pymupdf)"}
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] and argv[0] in SUBTOOLS:
+        import importlib
+        mod = importlib.import_module(f".{SUBTOOLS[argv[0]]}", __package__)
+        return mod.main(argv[1:])
+    ap = argparse.ArgumentParser(
+        prog="modelfit", description="Run big GGUF models on the memory you have.",
+        epilog="Run `modelfit <command> --help` for a command's options.",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"modelfit {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
+    for name in ("plan", "ollama"):
+        sp = sub.add_parser(name, help=HELP[name])
+        if name == "plan":
+            sp.add_argument("model")
+        sp.add_argument("--ctx", type=int, default=None, help="desired context length")
+        sp.add_argument("--kv", choices=list(planner.KV_BYTES), default=None)
+        sp.add_argument("--ram", type=float, help="plan for a machine with this RAM (GB)")
+        sp.add_argument("--vram", type=float, default=0.0, help="...and this VRAM (GB)")
+    sub.add_parser("hw", help=HELP["hw"])
+    for name in SUBTOOLS:
+        sub.add_parser(name, help=HELP[name], add_help=False)
+    a = ap.parse_args(argv)
+
+    if a.cmd == "hw":
+        show_hw(hardware.detect())
+        return 0
+    if a.ram:
+        hw = hardware.manual(a.ram, a.vram)
+    else:
+        hw = hardware.detect()
+        planner.load_calibration(hardware.machine_id(hw))
+    show_hw(hw)
+    print(f"Speed calibration: {planner.CAL['source']}"
+          + ("" if planner.CAL["source"].startswith("probe") or a.ram
+             else "  (run `modelfit probe` for this machine)"))
+    if a.cmd == "plan":
+        show_plan(resolve(a.model), hw, a.ctx, a.kv)
+    else:
+        for name, blob in sorted(set(ollama_models())):
+            show_plan(blob, hw, a.ctx, a.kv, label=name)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,121 @@
+import unittest
+
+from modelfit import hardware, planner, run
+
+from .helpers import GiB, MiB, load_profile, test_machine
+
+
+class Plans(unittest.TestCase):
+    def test_small_model_fully_on_gpu(self):
+        p = load_profile("qwen3-4b")
+        plan, _ = planner.make_plan(p, test_machine())
+        self.assertEqual(plan.strategy, "full GPU")
+        self.assertEqual(plan.ngl, p.n_slots)
+        self.assertLessEqual(plan.gpu_bytes, test_machine().vram_free - planner.GPU_RESERVE)
+
+    def test_never_exceeds_free_vram(self):
+        for name in ("qwen3-4b", "qwen3-8b", "gemma3-4b", "qwen3-30b-a3b", "hybrid-35b-a3b"):
+            p = load_profile(name)
+            for vram_gb in (2, 4, 6, 8, 12, 24):
+                for ctx in (4096, 32768):
+                    hw = hardware.manual(16, vram_gb)
+                    plan, _ = planner.make_plan(p, hw, n_ctx=ctx)
+                    with self.subTest(model=name, vram=vram_gb, ctx=ctx):
+                        self.assertLessEqual(plan.gpu_bytes, hw.vram_free - planner.GPU_RESERVE)
+
+    def test_no_gpu(self):
+        p = load_profile("qwen3-8b")
+        plan, _ = planner.make_plan(p, hardware.manual(8))
+        self.assertEqual(plan.ngl, 0)
+        self.assertEqual(plan.gpu_bytes, 0)
+        self.assertEqual(plan.strategy, "CPU only")
+        self.assertFalse(plan.disk_streaming)
+
+    def test_moe_keeps_experts_in_ram(self):
+        p = load_profile("qwen3-30b-a3b")
+        plan, _ = planner.make_plan(p, test_machine())
+        self.assertTrue(p.is_moe)
+        self.assertEqual(plan.ngl, p.n_slots)          # attention etc. all on GPU
+        self.assertGreater(plan.n_cpu_moe, 0)          # experts partly in RAM
+        self.assertLess(plan.n_cpu_moe, p.n_layers)
+        self.assertGreater(plan.est_tok_s, 10)
+
+    def test_too_big_streams_from_disk(self):
+        p = load_profile("qwen3-8b")
+        plan, _ = planner.make_plan(p, hardware.manual(4))
+        self.assertTrue(plan.disk_streaming)
+        self.assertTrue(any("disk" in n for n in plan.notes))
+
+    def test_context_clamped_to_training_length(self):
+        p = load_profile("qwen3-4b")
+        plan, _ = planner.make_plan(p, test_machine(), n_ctx=10 ** 7)
+        self.assertEqual(plan.n_ctx, p.n_ctx_train)
+
+    def test_kv_cache_grows_with_context(self):
+        p = load_profile("qwen3-4b")
+        small = planner.kv_bytes(p, 4096, "f16", range(p.n_layers))
+        self.assertEqual(planner.kv_bytes(p, 8192, "f16", range(p.n_layers)), 2 * small)
+        self.assertLess(planner.kv_bytes(p, 4096, "q8_0", range(p.n_layers)), small)
+
+    def test_sliding_window_cache_is_capped(self):
+        p = load_profile("gemma3-4b")
+        swa = [i for i, s in enumerate(p.is_swa) if s]
+        self.assertTrue(swa)
+        self.assertEqual(planner.kv_bytes(p, 32768, "f16", swa),
+                         planner.kv_bytes(p, 131072, "f16", swa))
+
+    def test_hybrid_recurrent_model(self):
+        p = load_profile("hybrid-35b-a3b")
+        self.assertEqual((p.n_layers, p.n_nextn, p.n_slots), (40, 1, 42))
+        self.assertEqual(sum(p.is_recr), 30)
+        attn = [i for i in range(p.n_layers) if not p.is_recr[i]]
+        # only the 10 attention layers grow with the context
+        self.assertEqual(planner.kv_bytes(p, 8192, "f16", range(p.n_layers)),
+                         planner.kv_bytes(p, 8192, "f16", attn))
+
+    def test_server_args(self):
+        plan = planner.Plan("MoE", 8192, "q8_0", 49, n_cpu_moe=37)
+        a = plan.server_args("m.gguf", 16)
+        self.assertEqual(a[:2], ["-m", "m.gguf"])
+        self.assertIn("--n-cpu-moe", a)
+        self.assertEqual(a[a.index("-ctk") + 1], "q8_0")
+        self.assertNotIn("-ctk", planner.Plan("GPU", 4096, "f16", 37).server_args("m", 4))
+
+
+class BackOff(unittest.TestCase):
+    def test_moe_moves_more_experts_to_ram(self):
+        p = load_profile("qwen3-30b-a3b")
+        hw = test_machine()
+        plan, _ = planner.make_plan(p, hw)
+        smaller = run.back_off(p, hw, plan)
+        self.assertGreater(smaller.n_cpu_moe, plan.n_cpu_moe)
+        self.assertLess(smaller.gpu_bytes, plan.gpu_bytes)
+
+    def test_dense_moves_layers_to_cpu_until_none_left(self):
+        p = load_profile("qwen3-8b")
+        hw = test_machine()
+        plan, _ = planner.make_plan(p, hw)
+        steps = 0
+        while plan is not None:
+            nxt = run.back_off(p, hw, plan)
+            if nxt is not None:
+                self.assertLess(nxt.ngl, plan.ngl)
+            plan, steps = nxt, steps + 1
+        self.assertLess(steps, 15)
+
+
+class Hardware(unittest.TestCase):
+    def test_manual(self):
+        hw = hardware.manual(8, 4)
+        self.assertEqual(hw.ram_total, 8 * GiB)
+        self.assertEqual(hw.vram_free, 4 * GiB)
+        self.assertEqual(hardware.manual(8).gpus, [])
+
+    def test_detect_runs(self):
+        hw = hardware.detect()
+        self.assertGreater(hw.ram_total, 256 * MiB)
+        self.assertGreaterEqual(hw.cpu_threads, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

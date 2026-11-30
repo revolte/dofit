@@ -1,0 +1,242 @@
+"""Measure this machine's real inference speed constants (~30 s) and save them.
+
+  modelfit probe [--model MODEL] [--server PATH]
+
+Uses llama-server itself (not a synthetic benchmark) so the numbers include
+everything a real chat pays for: sampling, HTTP, kernel launches.
+
+  GPU: generate with a short context, then with a ~5500-token context on the same
+       server. The extra KV-cache bytes read per token / extra time = real GPU
+       bandwidth; what remains at short context = fixed per-token overhead.
+  CPU: generate with -ngl 0 -> CPU bandwidth (per-layer sync cost kept fixed).
+  Disk: sequential read of a 1 GiB scratch file after evicting it from cache.
+"""
+import argparse
+import contextlib
+import os
+import subprocess
+import sys
+import time
+
+from . import hardware, planner
+from .bench import LONG_PROMPT, find_server, PROMPT, _get, _post, _supports
+from .cli import gb, local_models, resolve
+from .gguf_reader import read_gguf
+from .pagecache import evict
+
+SHORT_PROMPT = "List three facts about the planet Mars."
+N_GEN = 64
+
+
+@contextlib.contextmanager
+def serve(server, model_path, ngl, threads, n_ctx=8192, port=8097):
+    args = [server, "-m", model_path, "-c", str(n_ctx), "-ngl", str(ngl), "-fa", "on",
+            "-np", "1", "-t", str(threads), "--port", str(port)]
+    if _supports(server, "--fit"):
+        args += ["--fit", "off"]
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        t0 = time.time()
+        while True:
+            if proc.poll() is not None:
+                raise RuntimeError(f"llama-server exited: {' '.join(args)}")
+            try:
+                if _get(f"http://127.0.0.1:{port}/health")[0] == 200:
+                    break
+            except OSError:
+                pass
+            if time.time() - t0 > 300:
+                raise RuntimeError("llama-server did not start within 300 s")
+            time.sleep(0.3)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+NOISE = []  # run-to-run variation of every measurement, for the stability check
+
+
+def gen(url, prompt, n=N_GEN, repeats=3):
+    """Best-of-N seconds per generated token, and the prompt length in tokens."""
+    samples, prompt_n = [], 0
+    for _ in range(repeats):
+        t = _post(f"{url}/completion", {"prompt": prompt, "n_predict": n,
+                                        "cache_prompt": False, "temperature": 0,
+                                        "ignore_eos": True})["timings"]
+        samples.append(1.0 / t["predicted_per_second"])
+        prompt_n = t["prompt_n"]
+    if len(samples) > 1:
+        NOISE.append(max(samples) / min(samples) - 1)
+    return min(samples), prompt_n
+
+
+def disk_read_bw(directory, size=1 << 30):
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, f"probe-{os.getpid()}.bin")
+    chunk = os.urandom(16 << 20)
+    try:
+        with open(path, "wb") as f:
+            for _ in range(size // len(chunk)):
+                f.write(chunk)
+            f.flush()
+            os.fsync(f.fileno())
+        evict(path)
+        t0 = time.time()
+        with open(path, "rb", buffering=0) as f:
+            while f.read(16 << 20):
+                pass
+        return size / (time.time() - t0)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
+def local_dense_models():
+    """(size, path, profile) of local dense GGUF models, smallest first."""
+    cands = {}
+    for name, blob in set(local_models()):
+        try:
+            p = planner.profile(read_gguf(blob))
+        except (OSError, ValueError):
+            continue
+        if not p.is_moe:
+            cands[blob] = (p.total_bytes, blob, p)
+    return sorted(cands.values(), key=lambda c: c[0])
+
+
+def pick_model(hw, explicit=None):
+    """Smallest local model that fits entirely on the GPU (or just the smallest)."""
+    if explicit:
+        return resolve(explicit)
+    cands = []
+    for name, blob in set(local_models()):
+        try:
+            p = planner.profile(read_gguf(blob))
+        except (OSError, ValueError):
+            continue
+        if p.is_moe:
+            continue
+        cands.append((p.total_bytes, blob, p))
+    if not cands:
+        sys.exit("no local GGUF model found. Pass --model path/to/model.gguf, or download "
+                 "a small one first:\n  modelfit run hf:Qwen/Qwen3-0.6B-GGUF:Q8_0")
+    # Prefer full-attention models: with sliding-window attention the KV cache
+    # barely grows with context, so the depth measurements carry little signal.
+    cands.sort(key=lambda c: (any(c[2].is_swa), c[0]))
+    vram = max(0, hw.vram_free - planner.GPU_RESERVE)
+    for size, blob, p in cands:
+        if not hw.gpus or planner.evaluate(p, hw, p.n_slots, 0, 8192, "f16").gpu_bytes <= vram:
+            return blob
+    return cands[0][1]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="modelfit probe")
+    ap.add_argument("--model", help="GGUF path or Ollama name (default: smallest local)")
+    ap.add_argument("--server", help="path to llama-server (default: auto-detect)")
+    ap.add_argument("--threads", type=int)
+    a = ap.parse_args(argv)
+    a.server = find_server(a.server)
+
+    hw = hardware.detect()
+    mid = hardware.machine_id(hw)
+    threads = a.threads or hw.cpu_threads
+    path = pick_model(hw, a.model)
+    p = planner.profile(read_gguf(path))
+    L = p.n_layers
+    print(f"Machine : {mid}")
+    print(f"Model   : {p.name} ({gb(p.total_bytes)}) -> {path}")
+    entry = {"time": time.strftime("%F %T"), "model": p.name, "threads": threads}
+    t_start = time.time()
+
+    if hw.gpus:
+        # Two models of different size, both fully on the GPU: time per token is
+        # overhead + bytes/bandwidth, so two sizes pin down both numbers.
+        vram = max(0, hw.vram_free - planner.GPU_RESERVE)
+        fits = [(b, q) for _, b, q in local_dense_models()
+                if planner.evaluate(q, hw, q.n_slots, 0, 2048, "f16").gpu_bytes <= vram]
+        fits.sort(key=lambda c: (c[0] != path, c[1].total_bytes))
+        gpu_models = fits[:1] + [c for c in fits[1:]
+                                 if c[1].total_bytes > 1.4 * fits[0][1].total_bytes][-1:]
+        pts = []
+        for mpath, q in gpu_models:
+            with serve(a.server, mpath, q.n_slots, threads, n_ctx=2048) as url:
+                t, n_ctx_used = gen(url, SHORT_PROMPT)
+            b = planner.evaluate(q, hw, q.n_slots, 0, 2048, "f16",
+                                 depth=n_ctx_used + N_GEN // 2).breakdown
+            g = b["read_gpu"] + planner.kv_bytes(q, n_ctx_used + N_GEN // 2, "f16",
+                                                 range(q.n_layers))
+            pts.append((g, t))
+            print(f"GPU     : {q.name}: {1/t:.1f} tok/s ({g/2**30:.2f} GiB read per token)")
+        gpu_bw = overhead = None
+        if len(pts) == 2 and pts[1][1] > pts[0][1]:
+            gpu_bw = (pts[1][0] - pts[0][0]) / (pts[1][1] - pts[0][1])
+            overhead = pts[0][1] - pts[0][0] / gpu_bw
+        if not gpu_bw or not (20e9 < gpu_bw < 10e12) or not (0 <= overhead < 0.02):
+            overhead = planner.TOKEN_OVERHEAD  # one model only: keep default overhead
+            gpu_bw = pts[0][0] / max(1e-6, pts[0][1] - overhead)
+            print("          (single-model GPU fit: per-token overhead kept at default)")
+        entry.update(gpu_bw=gpu_bw, token_overhead=overhead,
+                     gpu_raw=[{"bytes": g, "tok_s": 1 / t} for g, t in pts])
+        print(f"          -> {gpu_bw/1e9:.0f} GB/s effective, {overhead*1e3:.1f} ms fixed per token")
+    else:
+        overhead = 2e-3  # sampling + HTTP only; no kernel launches
+        entry["token_overhead"] = overhead
+
+    # CPU decode speed per byte differs between architectures (measured 48 vs 66
+    # GB/s for two 4B models), so probe two models and keep the spread.
+    cpu_models = [(path, p)] + [(b, q) for _, b, q in local_dense_models()
+                                if b != path and q.total_bytes < 6 * 1024**3][:1]
+    bws, raw = [], {}
+    attn_bw = planner.CAL["cpu_attn_bw"]
+    for i, (mpath, q) in enumerate(cpu_models):
+        with serve(a.server, mpath, 0, threads) as url:
+            # chat-shaped request (~100-token prompt, 128 tokens out): a 9-token
+            # burst overstates real CPU speed by ~25%
+            t_cpu, n_short = gen(url, PROMPT, n=128, repeats=2)
+            if i == 0:  # CPU attention speed from a second, deeper run
+                t_deep, n_deep = gen(url, LONG_PROMPT, n=32, repeats=2)
+        kvq = lambda d: planner.kv_bytes(q, d, "f16", range(q.n_layers))
+        if i == 0:
+            d_kv = kvq(n_deep + 16) - kvq(n_short + 64)
+            if t_deep > t_cpu and d_kv > 0:
+                attn_bw = d_kv / (t_deep - t_cpu)
+            entry["cpu_attn_bw"] = attn_bw
+            print(f"CPU     : attention {1/t_cpu:.1f} -> {1/t_deep:.1f} tok/s from {n_short} "
+                  f"to {n_deep} ctx -> KV processed at {attn_bw/1e9:.1f} GB/s")
+        c_read = planner.evaluate(q, hw, 0, 0, 8192, "f16").breakdown["read_cpu"]
+        sync = (q.n_layers + 1) * planner.CPU_LAYER_OVERHEAD
+        t_weights = t_cpu - overhead - sync - kvq(n_short + 64) / attn_bw
+        bw = c_read / max(1e-6, t_weights)
+        bws.append(bw)
+        raw[q.name] = {"tok_s": 1 / t_cpu, "bw": bw}
+        print(f"CPU     : {q.name}: {1/t_cpu:.1f} tok/s -> {bw/1e9:.1f} GB/s effective")
+    cpu_bw = (bws[0] * bws[-1]) ** 0.5  # geometric mean
+    spread = max(bws) / min(bws) - 1
+    entry.update(cpu_bw=cpu_bw, cpu_spread=spread, cpu_raw=raw)
+    if len(bws) > 1:
+        print(f"          -> using {cpu_bw/1e9:.1f} GB/s, model-to-model spread "
+              f"{spread:.0%}")
+
+    disk_bw = disk_read_bw(os.path.expanduser("~/.cache/modelfit"))
+    entry["disk_bw"] = disk_bw
+    print(f"Disk    : {disk_bw/1e9:.2f} GB/s sequential read")
+
+    noise = max(NOISE) if NOISE else 0.0
+    entry["noise"] = noise
+    if noise > 0.10:
+        print(f"WARNING : measurements varied up to {noise:.0%} between repeats; the machine "
+              "is busy or changing power state. Close heavy apps / plug in and re-run.")
+    else:
+        print(f"Stable  : repeats agreed within {noise:.0%}")
+    planner.save_calibration(mid, entry)
+    print(f"Saved to {planner.CAL_PATH} ({time.time() - t_start:.0f} s)")
+
+
+if __name__ == "__main__":
+    main()

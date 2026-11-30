@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "modelfit"
+dynamic = ["version"]
+description = "Run big GGUF language models on the memory you have: plans GPU/RAM/disk placement for llama.cpp, ranks Hugging Face models for your machine, and launches them."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+keywords = ["llm", "llama.cpp", "gguf", "local-ai", "moe", "quantization", "offload"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+[project.optional-dependencies]
+pdf = ["pymupdf>=1.24"]
+
+[project.scripts]
+modelfit = "modelfit.cli:main"
+
+[tool.setuptools]
+packages = ["modelfit"]
+
+[tool.setuptools.dynamic]
+version = { attr = "modelfit.__version__" }

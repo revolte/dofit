@@ -1,0 +1,490 @@
+"""Decide how to split a GGUF model across GPU VRAM, system RAM and disk.
+
+All memory/speed numbers come from one function, `evaluate()`, which mirrors
+llama.cpp's actual placement rules (verified against llama.cpp source and
+measured with `modelfit bench`):
+
+  * -ngl N offloads the *last* N of (n_layer + 1) slots, where slot n_layer is
+    the output head. So -ngl 1 puts only the output head on the GPU.
+  * --n-cpu-moe K keeps the expert FFN weights of layers 0..K-1 in RAM.
+  * token embeddings always stay in RAM; with tied embeddings, a GPU copy is
+    made for the output head when it is offloaded.
+  * sliding-window (SWA) layers cache only pad256(window + n_ubatch) tokens.
+  * the KV cache of each layer lives on the same device as the layer.
+
+`make_plan()` searches -ngl / --n-cpu-moe / KV-cache type for the fastest
+configuration that fits.
+"""
+import json
+import os
+import re
+from dataclasses import dataclass, field
+
+MiB, GiB = 1024 ** 2, 1024 ** 3
+
+KV_BYTES = {"f16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32}
+N_UBATCH = 512
+# Measured: CUDA context etc. costs ~100-140 MiB beyond llama.cpp's buffers;
+# keep ~150 MiB more as safety margin.
+GPU_RESERVE = 300 * MiB
+RAM_RESERVE = 1 * GiB     # leave something for the OS / other apps
+# Generation time per token = TOKEN_OVERHEAD + gpu_bytes/GPU_BW + cpu_bytes/CPU_BW.
+# Calibrated on RTX 4050 Laptop (192 GB/s peak) + Core Ultra 7 155H (LPDDR5x).
+TOKEN_OVERHEAD = 4.6e-3
+DEFAULT_GPU_BW = 166e9
+DEFAULT_CPU_BW = 39.4e9
+DEFAULT_DISK_BW = 2e9
+CPU_LAYER_OVERHEAD = 0.33e-3  # thread sync per layer computed on CPU
+# Active speed calibration. Defaults = the reference machine above; replaced by
+# load_calibration() with numbers measured by `modelfit probe` on this machine.
+CAL = {"gpu_bw": DEFAULT_GPU_BW, "cpu_bw": DEFAULT_CPU_BW, "disk_bw": DEFAULT_DISK_BW,
+       "token_overhead": TOKEN_OVERHEAD, "cpu_spread": 0.35,
+       # CPU attention processes the KV cache far slower than it reads weights
+       # (measured ~11 GB/s vs ~65 GB/s): long chats slow CPU layers down a lot.
+       "cpu_attn_bw": 11e9,
+       "source": "default (reference laptop)"}
+GPU_SPREAD = 0.05  # GPU-only predictions measured within ~5%
+
+
+def speed_range(plan):
+    """(low, high) tok/s: GPU-bound parts are precise, CPU-bound parts vary by model."""
+    b = plan.breakdown
+    total = b.get("read_gpu", 0) + b.get("read_cpu", 0)
+    cpu_share = b.get("read_cpu", 0) / total if total else 0
+    u = GPU_SPREAD + cpu_share * CAL["cpu_spread"] / 2
+    return plan.est_tok_s * (1 - u), plan.est_tok_s * (1 + u)
+CAL_PATH = os.path.expanduser("~/.config/modelfit/calibration.json")
+
+
+def load_calibration(machine_id):
+    """Use this machine's probe results if `modelfit probe` has been run."""
+    try:
+        with open(CAL_PATH) as f:
+            entry = json.load(f).get(machine_id)
+    except (OSError, ValueError):
+        entry = None
+    if entry:
+        CAL.update({k: entry[k] for k in ("gpu_bw", "cpu_bw", "disk_bw", "token_overhead",
+                                          "cpu_spread", "cpu_attn_bw")
+                    if entry.get(k) is not None})
+        CAL["source"] = f"probe {entry.get('time', '')}"
+    return entry
+
+
+def save_calibration(machine_id, entry):
+    os.makedirs(os.path.dirname(CAL_PATH), exist_ok=True)
+    try:
+        with open(CAL_PATH) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    data[machine_id] = entry
+    with open(CAL_PATH, "w") as f:
+        json.dump(data, f, indent=2)
+
+
+# MoE with experts in RAM (single-model fit: Qwen3-30B-A3B, see results/):
+MOE_CPU_LAYER_OVERHEAD = 0.52e-3  # GPU->CPU->GPU hand-off per layer with CPU experts
+MOE_WORKING_SET = 0.5             # share of CPU expert bytes actually touched (mmap)
+
+# arch -> (pattern, dense_first) as in llama.cpp's load_swa_pattern() calls.
+# Only applied when the model has attention.sliding_window set.
+SWA_PATTERNS = {
+    "gemma2": (2, False), "gemma3": (6, False), "gemma3n": (5, False),
+    "gemma-embedding": (6, False), "cohere2": (4, False), "cohere2moe": (4, True),
+    "exaone4": (4, False), "olmo2": (4, False), "llama4": (4, False),
+    "gpt-oss": (2, False), "openai-moe": (2, False), "smallthinker": (4, True),
+    "plamo3": (8, False), "afmoe": (4, False),
+}
+
+_LAYER_RE = re.compile(r"^blk\.(\d+)\.")
+
+
+@dataclass
+class ModelProfile:
+    name: str
+    arch: str
+    n_layers: int
+    n_params_b: float
+    quant: str
+    n_ctx_train: int
+    n_vocab: int
+    n_embd: int
+    n_ff: int
+    layer_bytes: list           # per layer: all weights
+    layer_expert_bytes: list    # per layer: MoE expert weights (subset of above)
+    embd_bytes: int             # token embeddings (always in RAM)
+    output_bytes: int           # output head + final norm (GPU copy if tied)
+    tied_embeddings: bool
+    kv_bytes_per_token: list    # per layer, at f16
+    is_swa: list                # per layer: sliding-window attention?
+    n_expert: int = 0
+    n_expert_used: int = 0
+    sliding_window: int = 0
+    max_expert_tensor: int = 0
+    n_nextn: int = 0            # MTP/NextN layers: skipped by llama.cpp, but count in -ngl
+    is_recr: list = field(default_factory=list)  # per layer: recurrent (SSM / linear attn)?
+    rs_bytes_per_layer: int = 0  # fixed recurrent state per recurrent layer
+
+    @property
+    def n_slots(self):
+        """-ngl value that puts everything on the GPU (layers + MTP + output head)."""
+        return self.n_layers + self.n_nextn + 1
+
+    @property
+    def total_bytes(self):
+        """Size of the model file's weights."""
+        out = 0 if self.tied_embeddings else self.output_bytes
+        return sum(self.layer_bytes) + self.embd_bytes + out
+
+    @property
+    def is_moe(self):
+        return self.n_expert > 1 and sum(self.layer_expert_bytes) > 0
+
+    @property
+    def active_fraction(self):
+        return self.n_expert_used / self.n_expert if self.is_moe else 1.0
+
+
+def _per_layer(value, n):
+    if isinstance(value, list):
+        return [int(v) for v in value][:n] + [int(value[-1])] * max(0, n - len(value))
+    return [int(value or 0)] * n
+
+
+def _swa_layers(model, n_layers):
+    if not model.get("attention.sliding_window"):
+        return [False] * n_layers
+    pat = model.get("attention.sliding_window_pattern")
+    if isinstance(pat, list):
+        return [bool(x) for x in pat][:n_layers] + [False] * max(0, n_layers - len(pat))
+    n_pat, dense_first = SWA_PATTERNS.get(model.arch, (0, False))
+    if isinstance(pat, int):
+        n_pat = pat
+    if not n_pat:
+        return [False] * n_layers  # unknown pattern: assume full attention (safe)
+    if dense_first:
+        return [il % n_pat != 0 for il in range(n_layers)]
+    return [il % n_pat < n_pat - 1 for il in range(n_layers)]
+
+
+def _recurrent_layers(model, n_layers, tensors_by_layer):
+    """Which layers keep a fixed recurrent state instead of a growing KV cache
+    (Mamba/SSM, gated delta-net, ...). Mirrors llama.cpp's per-arch rules."""
+    arr = model.get("attention.recurrent_layers")
+    if isinstance(arr, list):
+        return [bool(x) for x in arr][:n_layers] + [False] * max(0, n_layers - len(arr))
+    interval = model.get("full_attention_interval")
+    if interval:
+        return [(i + 1) % int(interval) != 0 for i in range(n_layers)]
+    if not any(k.startswith(f"{model.arch}.ssm.") for k in model.metadata):
+        return [False] * n_layers
+    # generic: a layer with SSM tensors and no K/Q projection is recurrent
+    out = []
+    for i in range(n_layers):
+        names = tensors_by_layer.get(i, ())
+        has_ssm = any(".ssm_" in n for n in names)
+        has_attn = any(x in n for n in names for x in (".attn_k.", ".attn_q.", ".attn_kv"))
+        out.append(has_ssm and not has_attn)
+    return out
+
+
+def profile(model):
+    n_layers_all = int(model.get("block_count", 0))
+    n_nextn = int(model.get("nextn_predict_layers", 0) or 0)
+    n_layers = n_layers_all - n_nextn  # MTP layers are not loaded by default
+    n_embd = int(model.get("embedding_length", 0))
+    n_head = _per_layer(model.get("attention.head_count", 0), n_layers)
+    n_head_kv = _per_layer(model.get("attention.head_count_kv", n_head), n_layers)
+    head_dim_default = n_embd // max(1, n_head[0]) if n_head and n_head[0] else 0
+    k_len = int(model.get("attention.key_length", head_dim_default))
+    v_len = int(model.get("attention.value_length", k_len))
+    n_ff = max(_per_layer(model.get("feed_forward_length", 4 * n_embd), n_layers) or [0])
+    if model.get("expert_feed_forward_length"):
+        n_ff = max(n_ff, int(model.get("expert_feed_forward_length"))
+                   * max(1, int(model.get("expert_used_count", 1))))
+
+    layer_bytes = [0] * n_layers
+    expert_bytes = [0] * n_layers
+    embd = output = other = 0
+    has_output_weight = False
+    max_expert_tensor = 0
+    n_params = 0
+    type_bytes = {}
+    tensors_by_layer = {}
+    for t in model.tensors:
+        mm = _LAYER_RE.match(t.name)
+        if mm:
+            tensors_by_layer.setdefault(int(mm.group(1)), []).append(t.name)
+        if mm and int(mm.group(1)) >= n_layers:
+            continue  # MTP/NextN layer: skipped (TENSOR_SKIP) unless MTP is enabled
+        count = 1
+        for d in t.shape:
+            count *= d
+        n_params += count
+        type_bytes[t.type_name] = type_bytes.get(t.type_name, 0) + t.nbytes
+        m = _LAYER_RE.match(t.name)
+        if m and int(m.group(1)) < n_layers:
+            i = int(m.group(1))
+            layer_bytes[i] += t.nbytes
+            if "_exps" in t.name:
+                expert_bytes[i] += t.nbytes
+                max_expert_tensor = max(max_expert_tensor, t.nbytes)
+        elif t.name.startswith("token_embd"):
+            embd += t.nbytes
+        elif t.name.startswith("output"):
+            output += t.nbytes
+            has_output_weight |= t.name == "output.weight"
+        else:
+            other += t.nbytes
+    output += other  # rope freqs, etc. – tiny
+    tied = not has_output_weight
+    if tied:
+        output += embd  # the output head is a copy of token_embd
+
+    is_recr = _recurrent_layers(model, n_layers, tensors_by_layer)
+    kv = [0 if r else h * (k_len + v_len) * 2 for h, r in zip(n_head_kv, is_recr)]
+    d_conv = int(model.get("ssm.conv_kernel", 0) or 0)
+    d_inner = int(model.get("ssm.inner_size", 0) or 0)
+    d_state = int(model.get("ssm.state_size", 0) or 0)
+    n_group = int(model.get("ssm.group_count", 0) or 0)
+    rs = (max(0, d_conv - 1) * (d_inner + 2 * n_group * d_state) + d_state * d_inner) * 4
+    quant = max(type_bytes, key=type_bytes.get) if type_bytes else "?"
+    return ModelProfile(
+        name=model.metadata.get("general.name") or model.path.rsplit("/", 1)[-1],
+        arch=model.arch, n_layers=n_layers, n_params_b=n_params / 1e9,
+        quant=quant, n_ctx_train=int(model.get("context_length", 4096)),
+        n_vocab=model.array_lengths.get("tokenizer.ggml.tokens",
+                                        int(model.get("vocab_size", 32000))),
+        n_embd=n_embd, n_ff=n_ff, layer_bytes=layer_bytes,
+        layer_expert_bytes=expert_bytes, embd_bytes=embd, output_bytes=output,
+        tied_embeddings=tied, kv_bytes_per_token=kv,
+        is_swa=_swa_layers(model, n_layers),
+        n_expert=int(model.get("expert_count", 0)),
+        n_expert_used=int(model.get("expert_used_count", 0)),
+        sliding_window=int(model.get("attention.sliding_window", 0)),
+        max_expert_tensor=max_expert_tensor,
+        n_nextn=n_nextn, is_recr=is_recr, rs_bytes_per_layer=rs if any(is_recr) else 0,
+    )
+
+
+# ---------------------------------------------------------------- evaluation
+
+def kv_cells(p, layer, n_ctx):
+    if p.is_swa[layer]:
+        cells = min(n_ctx, p.sliding_window + N_UBATCH)
+        return -(-cells // 256) * 256
+    return n_ctx
+
+
+def kv_bytes(p, n_ctx, kv_type, layers):
+    scale = KV_BYTES[kv_type] / 2.0
+    return int(sum(p.kv_bytes_per_token[i] * kv_cells(p, i, n_ctx) for i in layers) * scale)
+
+
+def compute_buffer(p, n_ctx, cpu_experts=False):
+    """GPU scratch buffer; fitted to measurements (flash attention on, -np 1):
+    activations scale with n_ff/n_embd, attention masks with n_ctx * n_ubatch."""
+    acts = N_UBATCH * 4 * (3 * p.n_ff + 4 * p.n_embd)
+    attn = n_ctx * N_UBATCH * 9.4
+    buf = max(32 * MiB, acts + attn - 29.6 * MiB)
+    if cpu_experts:
+        # batches upload CPU-held expert tensors to the GPU one at a time
+        # (measured 226 MiB vs 60 MiB on Qwen3-30B-A3B; single-model fit)
+        buf += p.max_expert_tensor + 40 * MiB
+    return int(buf)
+
+
+@dataclass
+class Plan:
+    strategy: str
+    n_ctx: int
+    kv_type: str
+    ngl: int                    # llama.cpp -ngl (counts the output head as a layer)
+    n_cpu_moe: int = 0          # layers whose experts stay in RAM
+    gpu_bytes: int = 0          # all llama.cpp GPU buffers (excl. CUDA context)
+    ram_bytes: int = 0
+    disk_streaming: bool = False
+    est_tok_s: float = 0.0          # at the start of a chat (DEPTH_SHORT tokens)
+    est_tok_s_long: float = 0.0     # deep into a chat (DEPTH_LONG tokens)
+    breakdown: dict = field(default_factory=dict)
+    notes: list = field(default_factory=list)
+
+    def server_args(self, model_path, threads):
+        """llama-server arguments for this plan (without the executable)."""
+        a = ["-m", model_path, "-c", str(self.n_ctx), "-ngl", str(self.ngl),
+             "-fa", "on", "-np", "1", "-t", str(threads)]
+        if self.kv_type != "f16":
+            a += ["-ctk", self.kv_type, "-ctv", self.kv_type]
+        if self.n_cpu_moe:
+            a += ["--n-cpu-moe", str(self.n_cpu_moe)]
+        return a
+
+    def llama_args(self, model_path, threads):
+        import shlex
+        return shlex.join(["llama-server"] + self.server_args(model_path, threads))
+
+
+DEPTH_SHORT, DEPTH_LONG = 256, 4096
+
+
+def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
+             disk_bw=None, token_overhead=None, depth=DEPTH_SHORT):
+    """Memory use and speed estimate of one concrete llama.cpp configuration."""
+    gpu_bw = gpu_bw or CAL["gpu_bw"]
+    cpu_bw = cpu_bw or CAL["cpu_bw"]
+    disk_bw = disk_bw or CAL["disk_bw"]
+    token_overhead = CAL["token_overhead"] if token_overhead is None else token_overhead
+    L = p.n_layers
+    has_gpu = bool(hw.gpus)
+    slots = p.n_slots
+    ngl = min(ngl, slots) if has_gpu else 0
+    start = slots - ngl                      # first slot on GPU (MTP slots hold nothing)
+    gpu_layers = [i for i in range(L) if i >= start]
+    cpu_layers = [i for i in range(L) if i < start]
+    out_on_gpu = ngl >= 1
+    k = min(n_cpu_moe, L)
+    act = p.active_fraction
+
+    def exp_cpu(i):
+        return p.layer_expert_bytes[i] if i < k else 0
+
+    gpu_w = sum(p.layer_bytes[i] - exp_cpu(i) for i in gpu_layers)
+    cpu_w = sum(p.layer_bytes[i] for i in cpu_layers) + sum(exp_cpu(i) for i in gpu_layers)
+    cpu_w += p.embd_bytes
+    if out_on_gpu:
+        gpu_w += p.output_bytes
+    elif not p.tied_embeddings:
+        cpu_w += p.output_bytes
+
+    b = {
+        "gpu_weights": gpu_w,
+        "gpu_kv": kv_bytes(p, n_ctx, kv_type, gpu_layers),
+        "gpu_compute": compute_buffer(p, n_ctx, k > 0 and p.is_moe) if has_gpu else 0,
+        "cpu_weights": cpu_w,
+        "cpu_kv": kv_bytes(p, n_ctx, kv_type, cpu_layers),
+    }
+    if p.rs_bytes_per_layer:
+        b["gpu_rs"] = p.rs_bytes_per_layer * sum(1 for i in gpu_layers if p.is_recr[i])
+        b["cpu_rs"] = p.rs_bytes_per_layer * sum(1 for i in cpu_layers if p.is_recr[i])
+    gpu_total = b["gpu_weights"] + b["gpu_kv"] + b["gpu_compute"] + b.get("gpu_rs", 0)
+    ram_total = b["cpu_weights"] + b["cpu_kv"] + b.get("cpu_rs", 0) + 64 * MiB
+    ram_free = max(0, hw.ram_available - RAM_RESERVE)
+    # MoE experts are mmapped and paged in lazily: only the used ones need RAM.
+    cpu_exp_bytes = sum(exp_cpu(i) for i in gpu_layers) + sum(
+        p.layer_expert_bytes[i] for i in cpu_layers)
+    ram_need = ram_total - cpu_exp_bytes * (1 - MOE_WORKING_SET)
+    streaming = ram_need > ram_free
+
+    # bytes read per generated token (embedding lookup is ~free; experts: active share)
+    def read(i, on_gpu_dev):
+        dense = p.layer_bytes[i] - p.layer_expert_bytes[i]
+        e_gpu = (p.layer_expert_bytes[i] - exp_cpu(i)) * act
+        e_cpu = exp_cpu(i) * act
+        if on_gpu_dev:
+            return dense + e_gpu, e_cpu
+        return 0, dense + p.layer_expert_bytes[i] * act
+    g_read = c_read = 0.0
+    for i in range(L):
+        g, c = read(i, i >= start)
+        g_read += g
+        c_read += c
+    if out_on_gpu:
+        g_read += p.output_bytes
+    else:
+        c_read += p.output_bytes
+    t = token_overhead + g_read / gpu_bw
+    t += (len(cpu_layers) + (0 if out_on_gpu else 1)) * CPU_LAYER_OVERHEAD
+    if p.is_moe:
+        t += sum(1 for i in gpu_layers if exp_cpu(i)) * MOE_CPU_LAYER_OVERHEAD
+    if c_read:
+        if streaming:
+            # share of reads that miss the page cache and hit the disk. Dense
+            # models read every weight each token (linear); MoE routing is skewed,
+            # so hot experts stay cached and misses grow much more slowly.
+            over = (ram_need - ram_free) / max(1, ram_need)
+            miss = min(1.0, over ** 2 if p.is_moe else over)
+            t += c_read * (1 - miss) / cpu_bw + c_read * miss / disk_bw
+        else:
+            t += c_read / cpu_bw
+    # attention reads the KV cache of every token so far
+    def with_kv(d):
+        d = min(d, n_ctx)
+        return (t + kv_bytes(p, d, kv_type, gpu_layers) / gpu_bw
+                + kv_bytes(p, d, kv_type, cpu_layers) / CAL["cpu_attn_bw"])
+    speed = 1.0 / with_kv(depth)
+    speed_long = 1.0 / with_kv(DEPTH_LONG)
+
+    if not has_gpu or ngl == 0:
+        strategy = "CPU only"
+    elif ngl == slots and k == 0:
+        strategy = "full GPU"
+    elif p.is_moe and ngl == slots:
+        strategy = f"MoE: all layers on GPU, experts of {k} layers in RAM"
+    else:
+        strategy = f"partial GPU offload ({ngl}/{slots} slots on GPU)"
+    b["ram_working_set"] = int(ram_need)
+    b["read_gpu"], b["read_cpu"] = int(g_read), int(c_read)
+    return Plan(strategy, n_ctx, kv_type, ngl, k, gpu_total, ram_total,
+                streaming, speed, speed_long, b)
+
+
+def breakdown(p, plan, hw=None):
+    from . import hardware
+    hw = hw or hardware.Hardware(0, 1 << 62, 0, 1, [hardware.GPU("x", 0, 0, "cuda")])
+    return evaluate(p, hw, plan.ngl, plan.n_cpu_moe, plan.n_ctx, plan.kv_type).breakdown
+
+
+# ------------------------------------------------------------------- search
+
+# Quality cost of KV quantization, as a speed multiplier it must beat:
+# q8_0 is near-lossless; q4_0 must buy a clear (>15%) speedup to be chosen.
+KV_PENALTY = {"f16": 1.0, "q8_0": 1.02, "q4_0": 1.15}
+
+
+def make_plan(p, hw, n_ctx=None, kv_type=None, vram_reserve=None, **bw):
+    n_ctx = min(n_ctx or 8192, p.n_ctx_train)
+    reserve = GPU_RESERVE if vram_reserve is None else vram_reserve
+    vram = max(0, hw.vram_free - reserve) if hw.gpus else 0
+    L = p.n_layers
+    kv_types = [kv_type] if kv_type else list(KV_BYTES)
+    moe_opts = range(L + 1) if p.is_moe else [0]
+
+    candidates = []
+    for kvt in kv_types:
+        for k in moe_opts:
+            # GPU use grows with ngl, so take the largest ngl that fits.
+            for ngl in range(p.n_slots, -1, -1) if hw.gpus else [0]:
+                c = evaluate(p, hw, ngl, k, n_ctx, kvt, **bw)
+                if ngl == 0 or c.gpu_bytes <= vram:
+                    candidates.append(c)
+                    break
+
+    def score(c):
+        # The speed model already charges disk reads for streamed weights.
+        return (c.disk_streaming, -c.est_tok_s / KV_PENALTY[c.kv_type])
+
+    candidates.sort(key=score)
+    best = candidates[0]
+    if best.disk_streaming and p.is_moe:
+        best.notes.append("expert working set slightly exceeds free RAM: some expert "
+                          "reads come from disk. Closing other apps will speed it up.")
+    elif best.disk_streaming:
+        best.notes.append("weights exceed free RAM: part streams from disk via mmap "
+                          "(slow). A smaller quant (e.g. Q3_K / IQ2) would fit.")
+    if p.is_moe:
+        best.notes.append(f"MoE: {p.n_expert_used}/{p.n_expert} experts active per token")
+    return best, candidates
+
+
+def max_context(p, hw, kv_type="q8_0"):
+    """Largest context (power-of-two steps) that keeps the whole model on GPU."""
+    if not hw.gpus:
+        return 0
+    vram = max(0, hw.vram_free - GPU_RESERVE)
+    best, ctx = 0, 1024
+    while ctx <= p.n_ctx_train:
+        if evaluate(p, hw, p.n_slots, 0, ctx, kv_type).gpu_bytes > vram:
+            break
+        best, ctx = ctx, ctx * 2
+    return best

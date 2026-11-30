@@ -1,0 +1,179 @@
+"""Which models from Hugging Face can this machine (or another one) actually run?
+
+  modelfit recommend                       # popular GGUF models
+  modelfit recommend --search qwen         # search Hugging Face
+  modelfit recommend --repo unsloth/X-GGUF --repo Y/Z-GGUF
+  modelfit recommend --ram 8 --vram 0      # for someone else's laptop
+
+Reads only GGUF headers (a few MB per model, cached); no model is downloaded.
+For every model it picks the highest-quality quantization that fits in memory
+and still generates at least --min-speed tokens/s, then ranks the models.
+"""
+import argparse
+import concurrent.futures as cf
+import sys
+import urllib.error
+
+from . import hardware, hf, planner
+
+GB = 1e9
+MAX_BPW = 6.8        # up to Q6_K: above it quality gains are negligible, speed drops
+LOW_BPW = 3.6        # below ~Q3_K_M quality loss becomes noticeable
+
+
+def _bpw(variant, prof):
+    return variant.size * 8 / max(1, prof.n_params_b * 1e9)
+
+
+def _ok(plan, prof, min_speed):
+    if plan.disk_streaming and not prof.is_moe:
+        return False
+    return plan.est_tok_s >= min_speed
+
+
+def evaluate_repo(repo, hw, ctx, min_speed):
+    """Best variant of one repo for this machine, as a result dict."""
+    res = {"repo": repo}
+    try:
+        variants = [v for v in hf.list_variants(repo) if v.size > 0]
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return {**res, "error": f"listing failed: {e}"}
+    if not variants:
+        return {**res, "error": "no GGUF files"}
+    total_mem = hw.ram_total + sum(g.vram_total for g in hw.gpus)
+    usable = [v for v in variants if v.size < total_mem]
+    if not usable:
+        return {**res, "too_big": True, "smallest": variants[0]}
+
+    ref = next((v for v in usable if v.quant in ("Q4_K_M", "UD-Q4_K_XL")),
+               usable[len(usable) // 2])
+    try:
+        ref_prof, fetched = hf.fetch_profile(ref)
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+        return {**res, "error": f"header read failed: {e}"}
+    res["fetched"] = fetched
+
+    def plan_for(v, prof):
+        best, _ = planner.make_plan(prof, hw, n_ctx=ctx)
+        return best
+
+    scored = []
+    for v in usable:
+        prof = ref_prof if v is ref else hf.scaled_profile(ref_prof, ref, v)
+        if _bpw(v, prof) > MAX_BPW:
+            continue
+        plan = plan_for(v, prof)
+        if _ok(plan, prof, min_speed):
+            scored.append((_bpw(v, prof), v, prof, plan))
+    if not scored:
+        smallest = usable[0]
+        prof = ref_prof if smallest is ref else hf.scaled_profile(ref_prof, ref, smallest)
+        return {**res, "too_slow": True, "variant": smallest, "profile": prof,
+                "plan": plan_for(smallest, prof)}
+
+    # highest quality first; confirm with the variant's exact header
+    for bpw, v, prof, plan in sorted(scored, key=lambda s: -s[0]):
+        if v is not ref:
+            try:
+                prof, n = hf.fetch_profile(v)
+                res["fetched"] += n
+            except (urllib.error.URLError, OSError, ValueError, KeyError):
+                pass  # keep the scaled estimate
+            plan = plan_for(v, prof)
+            if not _ok(plan, prof, min_speed):
+                continue
+        return {**res, "variant": v, "profile": prof, "plan": plan, "bpw": bpw,
+                "n_ok": len(scored), "n_variants": len(variants)}
+    return {**res, "too_slow": True, "variant": usable[0], "profile": ref_prof,
+            "plan": plan_for(usable[0], ref_prof)}
+
+
+def active_params_b(prof):
+    if not prof.is_moe:
+        return prof.n_params_b
+    exp_share = sum(prof.layer_expert_bytes) / max(1, prof.total_bytes)
+    return prof.n_params_b * (1 - exp_share * (1 - prof.active_fraction))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="modelfit recommend",
+                                 description="Rank Hugging Face GGUF models for a machine.")
+    ap.add_argument("--search", help="Hugging Face search text, e.g. 'qwen' or 'coder'")
+    ap.add_argument("--repo", action="append", default=[], help="repo id (repeatable)")
+    ap.add_argument("--limit", type=int, default=20, help="repos to consider (default 20)")
+    ap.add_argument("--ctx", type=int, default=8192, help="context to plan for (default 8192)")
+    ap.add_argument("--min-speed", type=float, default=10,
+                    help="minimum tokens/s at chat start (default 10)")
+    ap.add_argument("--sort", choices=["size", "speed"], default="size",
+                    help="rank by model size (default; bigger is usually smarter) or speed")
+    ap.add_argument("--ram", type=float, help="plan for a machine with this RAM (GB)")
+    ap.add_argument("--vram", type=float, default=0.0, help="...and this GPU memory (GB)")
+    a = ap.parse_args(argv)
+
+    if a.ram:
+        hw = hardware.manual(a.ram, a.vram)
+        where = f"a machine with {a.ram:g} GB RAM" + (f" + {a.vram:g} GB GPU" if a.vram else ", no GPU")
+    else:
+        hw = hardware.detect()
+        planner.load_calibration(hardware.machine_id(hw))
+        where = (f"this machine ({hw.ram_available / GB:.1f} GB RAM free"
+                 + (f", GPU {hw.vram_free / GB:.1f} GB free" if hw.gpus else ", no GPU") + ")")
+    try:
+        repos = a.repo or hf.search_repos(a.search, a.limit)
+    except (urllib.error.URLError, OSError) as e:
+        sys.exit(f"cannot reach Hugging Face: {e}")
+    print(f"Checking {len(repos)} model repos for {where}; context {a.ctx}, "
+          f"at least {a.min_speed:g} tok/s ...", flush=True)
+
+    results = []
+    with cf.ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {pool.submit(evaluate_repo, r, hw, a.ctx, a.min_speed): r for r in repos}
+        for i, f in enumerate(cf.as_completed(futs), 1):
+            results.append(f.result())
+            print(f"\r  {i}/{len(repos)} checked", end="", flush=True)
+    print()
+
+    good = [r for r in results if "plan" in r and not r.get("too_slow")]
+    key = ((lambda r: -r["profile"].n_params_b) if a.sort == "size"
+           else (lambda r: -r["plan"].est_tok_s))
+    good.sort(key=key)
+    if good:
+        w = min(70, max(len(r["variant"].name) for r in good))
+        print(f"\n{'#':>2}  {'model (repo:quant)':<{w}}{'params':>10}{'size':>8}{'tok/s':>7}  setup")
+        for i, r in enumerate(good, 1):
+            v, p, pl = r["variant"], r["profile"], r["plan"]
+            params = f"{p.n_params_b:.0f}B" if p.n_params_b >= 10 else f"{p.n_params_b:.1f}B"
+            if p.is_moe:
+                params += f"/{active_params_b(p):.0f}A"
+            setup = ("GPU" if pl.strategy == "full GPU" else
+                     "CPU" if pl.strategy == "CPU only" else
+                     "GPU+RAM experts" if pl.strategy.startswith("MoE") else "GPU+CPU")
+            flag = "  (heavily compressed)" if r["bpw"] < LOW_BPW else ""
+            name = v.name if len(v.name) <= w else "…" + v.name[-(w - 1):]
+            print(f"{i:>2}  {name:<{w}}{params:>10}{v.size / GB:>7.1f}G"
+                  f"{pl.est_tok_s:>7.0f}  {setup}{flag}")
+        print("\nRun one:  modelfit run hf:<repo>:<quant>   "
+              "(downloads it, then starts it with this plan)")
+    else:
+        print("\nNo model met the requirements; try --min-speed lower or --search smaller models.")
+
+    big = [r for r in results if r.get("too_big")]
+    slow = [r for r in results if r.get("too_slow")]
+    err = [r for r in results if "error" in r]
+    if big:
+        print(f"Too big for this machine ({len(big)}): "
+              + ", ".join(f"{r['repo']} (smallest {r['smallest'].size / GB:.0f} GB)" for r in big[:8])
+              + (" ..." if len(big) > 8 else ""))
+    if slow:
+        print(f"Fit, but below {a.min_speed:g} tok/s ({len(slow)}): "
+              + ", ".join(f"{r['repo']} (~{r['plan'].est_tok_s:.1f})" for r in slow[:8]))
+    if err:
+        print(f"Skipped ({len(err)}): " + ", ".join(f"{r['repo']}: {r['error']}" for r in err[:5]))
+    fetched = sum(r.get("fetched", 0) for r in results)
+    if fetched:
+        print(f"(read {fetched / 2**20:.0f} MiB of model headers; cached for next time)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

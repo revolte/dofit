@@ -1,0 +1,339 @@
+{
+ "source": "RTX 4050 Laptop 6 GB, 14 GB RAM, llama.cpp f6621d0, 2026-11-30",
+ "memory": [
+  {
+   "model": "qwen3-4b",
+   "n_ctx": 8192,
+   "ngl": 37,
+   "n_cpu_moe": 0,
+   "kv_type": "f16",
+   "buffers": {
+    "cpu_weights": 319060705,
+    "gpu_weights": 2491322204,
+    "gpu_kv": 1207959552,
+    "gpu_compute": 89139445,
+    "cpu_compute": 29381099
+   }
+  },
+  {
+   "model": "gemma3-4b",
+   "n_ctx": 8192,
+   "ngl": 35,
+   "n_cpu_moe": 0,
+   "kv_type": "f16",
+   "buffers": {
+    "cpu_weights": 550502400,
+    "gpu_weights": 2483216711,
+    "gpu_kv": 350224384,
+    "gpu_compute": 93868523,
+    "cpu_compute": 30964449
+   }
+  },
+  {
+   "model": "qwen3-8b",
+   "n_ctx": 8192,
+   "ngl": 37,
+   "n_cpu_moe": 0,
+   "kv_type": "q8_0",
+   "buffers": {
+    "cpu_weights": 350056611,
+    "gpu_weights": 4869356257,
+    "gpu_kv": 641728512,
+    "gpu_compute": 117450997,
+    "cpu_compute": 41964011
+   }
+  },
+  {
+   "model": "gemma3-4b",
+   "n_ctx": 131072,
+   "ngl": 35,
+   "n_cpu_moe": 0,
+   "kv_type": "q8_0",
+   "buffers": {
+    "cpu_weights": 550502400,
+    "gpu_weights": 2483216711,
+    "gpu_kv": 1522993725,
+    "gpu_compute": 697848299,
+    "cpu_compute": 156793569
+   }
+  },
+  {
+   "model": "qwen3-4b",
+   "n_ctx": 32768,
+   "ngl": 37,
+   "n_cpu_moe": 0,
+   "kv_type": "q8_0",
+   "buffers": {
+    "cpu_weights": 319060705,
+    "gpu_weights": 2491322204,
+    "gpu_kv": 2566914048,
+    "gpu_compute": 205531381,
+    "cpu_compute": 54546923
+   }
+  },
+  {
+   "model": "qwen3-4b",
+   "n_ctx": 8192,
+   "ngl": 0,
+   "n_cpu_moe": 0,
+   "kv_type": "f16",
+   "buffers": {
+    "cpu_weights": 2491322204,
+    "cpu_kv": 1207959552,
+    "gpu_compute": 103137935,
+    "cpu_compute": 29381099
+   }
+  },
+  {
+   "model": "qwen3-8b",
+   "n_ctx": 8192,
+   "ngl": 19,
+   "n_cpu_moe": 0,
+   "kv_type": "q8_0",
+   "buffers": {
+    "cpu_weights": 2516498513,
+    "gpu_weights": 2702914355,
+    "cpu_kv": 320864256,
+    "gpu_kv": 320864256,
+    "gpu_compute": 120586240,
+    "cpu_compute": 41964011
+   }
+  },
+  {
+   "model": "qwen3-8b",
+   "n_ctx": 8192,
+   "ngl": 28,
+   "n_cpu_moe": 0,
+   "kv_type": "q8_0",
+   "buffers": {
+    "cpu_weights": 1446258933,
+    "gpu_weights": 3773164421,
+    "cpu_kv": 160432128,
+    "gpu_kv": 481296384,
+    "gpu_compute": 120586240,
+    "cpu_compute": 41964011
+   }
+  },
+  {
+   "model": "gemma3-4b",
+   "n_ctx": 16384,
+   "ngl": 12,
+   "n_cpu_moe": 0,
+   "kv_type": "f16",
+   "buffers": {
+    "cpu_weights": 1846773022,
+    "gpu_weights": 1186956574,
+    "cpu_kv": 327155712,
+    "gpu_kv": 190840832,
+    "gpu_compute": 135276789,
+    "cpu_compute": 39353057
+   }
+  },
+  {
+   "model": "qwen3-30b-a3b",
+   "n_ctx": 8192,
+   "ngl": 49,
+   "n_cpu_moe": 37,
+   "kv_type": "q8_0",
+   "buffers": {
+    "cpu_weights": 13575829585,
+    "gpu_weights": 4974884945,
+    "gpu_kv": 427819008,
+    "gpu_compute": 236464373,
+    "cpu_compute": 25186795
+   }
+  },
+  {
+   "model": "qwen3-30b-a3b",
+   "n_ctx": 8192,
+   "ngl": 49,
+   "n_cpu_moe": 44,
+   "kv_type": "q8_0",
+   "buffers": {
+    "cpu_weights": 16161618001,
+    "gpu_weights": 2389096529,
+    "gpu_kv": 427819008,
+    "gpu_compute": 236464373,
+    "cpu_compute": 25186795
+   }
+  }
+ ],
+ "speed": [
+  {
+   "model": "qwen3-4b",
+   "n_ctx": 8192,
+   "ngl": 37,
+   "n_cpu_moe": 0,
+   "kv_type": "f16",
+   "calibration": {
+    "gpu_bw": 201808430363.3778,
+    "cpu_bw": 72884400431.90251,
+    "disk_bw": 2315606346.564842,
+    "token_overhead": 0.004105636008965548,
+    "cpu_spread": 0.06646404569041175,
+    "cpu_attn_bw": 13663249785.158567,
+    "source": "probe 2026-11-30 11:46:43"
+   },
+   "gen_tok_s": 60.83,
+   "gen_depth": 161,
+   "long_gen_tok_s": 54.69,
+   "long_depth": 1905,
+   "ram_available": 6338707456,
+   "vram_free": 6042943488
+  },
+  {
+   "model": "qwen3-8b",
+   "n_ctx": 8192,
+   "ngl": 37,
+   "n_cpu_moe": 0,
+   "kv_type": "q8_0",
+   "calibration": {
+    "gpu_bw": 201808430363.3778,
+    "cpu_bw": 72884400431.90251,
+    "disk_bw": 2315606346.564842,
+    "token_overhead": 0.004105636008965548,
+    "cpu_spread": 0.06646404569041175,
+    "cpu_attn_bw": 13663249785.158567,
+    "source": "probe 2026-11-30 11:46:43"
+   },
+   "gen_tok_s": 34.93,
+   "gen_depth": 161,
+   "long_gen_tok_s": 32.57,
+   "long_depth": 1905,
+   "ram_available": 6374993920,
+   "vram_free": 6042943488
+  },
+  {
+   "model": "gemma3-4b",
+   "n_ctx": 8192,
+   "ngl": 35,
+   "n_cpu_moe": 0,
+   "kv_type": "f16",
+   "calibration": {
+    "gpu_bw": 201808430363.3778,
+    "cpu_bw": 72884400431.90251,
+    "disk_bw": 2315606346.564842,
+    "token_overhead": 0.004105636008965548,
+    "cpu_spread": 0.06646404569041175,
+    "cpu_attn_bw": 13663249785.158567,
+    "source": "probe 2026-11-30 11:46:43"
+   },
+   "gen_tok_s": 60.35,
+   "gen_depth": 162,
+   "long_gen_tok_s": 56.1,
+   "long_depth": 1905,
+   "ram_available": 6281588736,
+   "vram_free": 6042943488
+  },
+  {
+   "model": "qwen3-4b",
+   "n_ctx": 8192,
+   "ngl": 0,
+   "n_cpu_moe": 0,
+   "kv_type": "f16",
+   "calibration": {
+    "gpu_bw": 201808430363.3778,
+    "cpu_bw": 72884400431.90251,
+    "disk_bw": 2315606346.564842,
+    "token_overhead": 0.004105636008965548,
+    "cpu_spread": 0.06646404569041175,
+    "cpu_attn_bw": 13663249785.158567,
+    "source": "probe 2026-11-30 11:46:43"
+   },
+   "gen_tok_s": 14.87,
+   "gen_depth": 148,
+   "long_gen_tok_s": 10.43,
+   "long_depth": 1905,
+   "ram_available": 6343094272,
+   "vram_free": 6042943488
+  },
+  {
+   "model": "qwen3-8b",
+   "n_ctx": 8192,
+   "ngl": 19,
+   "n_cpu_moe": 0,
+   "kv_type": "q8_0",
+   "calibration": {
+    "gpu_bw": 201808430363.3778,
+    "cpu_bw": 72884400431.90251,
+    "disk_bw": 2315606346.564842,
+    "token_overhead": 0.004105636008965548,
+    "cpu_spread": 0.06646404569041175,
+    "cpu_attn_bw": 13663249785.158567,
+    "source": "probe 2026-11-30 11:46:43"
+   },
+   "gen_tok_s": 14.86,
+   "gen_depth": 148,
+   "long_gen_tok_s": 12.66,
+   "long_depth": 1905,
+   "ram_available": 6411595776,
+   "vram_free": 6042943488
+  },
+  {
+   "model": "qwen3-8b",
+   "n_ctx": 8192,
+   "ngl": 28,
+   "n_cpu_moe": 0,
+   "kv_type": "q8_0",
+   "calibration": {
+    "gpu_bw": 201808430363.3778,
+    "cpu_bw": 72884400431.90251,
+    "disk_bw": 2315606346.564842,
+    "token_overhead": 0.004105636008965548,
+    "cpu_spread": 0.06646404569041175,
+    "cpu_attn_bw": 13663249785.158567,
+    "source": "probe 2026-11-30 11:46:43"
+   },
+   "gen_tok_s": 21.13,
+   "gen_depth": 161,
+   "long_gen_tok_s": 18.0,
+   "long_depth": 1905,
+   "ram_available": 6437986304,
+   "vram_free": 6042943488
+  },
+  {
+   "model": "gemma3-4b",
+   "n_ctx": 16384,
+   "ngl": 12,
+   "n_cpu_moe": 0,
+   "kv_type": "f16",
+   "calibration": {
+    "gpu_bw": 201808430363.3778,
+    "cpu_bw": 72884400431.90251,
+    "disk_bw": 2315606346.564842,
+    "token_overhead": 0.004105636008965548,
+    "cpu_spread": 0.06646404569041175,
+    "cpu_attn_bw": 13663249785.158567,
+    "source": "probe 2026-11-30 11:46:43"
+   },
+   "gen_tok_s": 24.29,
+   "gen_depth": 159,
+   "long_gen_tok_s": 21.7,
+   "long_depth": 1905,
+   "ram_available": 5946974208,
+   "vram_free": 6042943488
+  },
+  {
+   "model": "qwen3-30b-a3b",
+   "n_ctx": 8192,
+   "ngl": 49,
+   "n_cpu_moe": 37,
+   "kv_type": "q8_0",
+   "calibration": {
+    "gpu_bw": 201808430363.3778,
+    "cpu_bw": 72884400431.90251,
+    "disk_bw": 2315606346.564842,
+    "token_overhead": 0.004105636008965548,
+    "cpu_spread": 0.06646404569041175,
+    "cpu_attn_bw": 13663249785.158567,
+    "source": "probe 2026-11-30 11:46:43"
+   },
+   "gen_tok_s": 14.73,
+   "gen_depth": 161,
+   "long_gen_tok_s": 11.07,
+   "long_depth": 1905,
+   "ram_available": 6140809216,
+   "vram_free": 6042943488
+  }
+ ]
+}
