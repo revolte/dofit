@@ -12,6 +12,11 @@ cached prompt prefix between requests, so it re-reads shared instructions and wh
 histories; that cancels its gain on real workloads. Use --engine ik for long one-shot
 prompts. (On a 4-page sample ik+MTP was -30%, which did not hold on the full document.)
 
+patches/ik_llama-divergence-checkpoint.patch fixes that: ik saves a context checkpoint
+where a prompt diverges from the cached one, so later requests restore the shared prefix.
+With it, back to back on the same brochure: llama.cpp+MTP 407 s, patched ik+MTP 377 s (-7%).
+Stock ik builds do not have it, so llama.cpp stays the default.
+
 Both speak the same OpenAI-compatible API, so everything above `run` is unchanged.
 """
 import os
