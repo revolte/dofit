@@ -1,28 +1,20 @@
-From 8bc18226c7e6beff2e5a2a5261d06e585cb6f4cf Mon Sep 17 00:00:00 2001
+From be5c5f2fc82d268612f6c981616238109b6f36ed Mon Sep 17 00:00:00 2001
 From: revolte <rev_olte@hotmail.com>
-Date: Tue, 1 Dec 2026 09:09:33 +0000
-Subject: [PATCH] server: checkpoint at the prompt divergence point for
- hybrid/recurrent models
+Date: Tue, 1 Dec 2026 10:10:40 +0000
+Subject: [PATCH] server : checkpoint at the prompt divergence point for
+ recurrent/hybrid models
 
-When a new prompt diverges from the cached one (same system prompt or chat
-history, different last message), save a context checkpoint exactly at the
-divergence point while processing it. The next request sharing that prefix
-then restores it instead of re-reading the whole prompt from scratch.
-Previously checkpoints existed only near the prompt end and at 512-token
-intervals, so hybrid models (qwen35moe) re-read every prompt in full.
-
-Measured (Qwen3.6-35B-A3B MTP, RTX 4050 6 GB): 3rd and 4th requests with a
-shared 193-token prefix processed 18 and 15 tokens instead of ~210; a
-20-page translation went from on par with llama.cpp to 7% faster.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+When a prompt shares a prefix with the cached one and then diverges, create a
+context checkpoint at the divergence point while processing it, so the next
+prompt with the same prefix can restore it instead of reprocessing the whole
+prompt.
 ---
- examples/server/server-context.cpp | 43 ++++++++++++++++++++++++++----
- examples/server/server-context.h   |  3 +++
- 2 files changed, 41 insertions(+), 5 deletions(-)
+ examples/server/server-context.cpp | 12 ++++++++++++
+ examples/server/server-context.h   |  1 +
+ 2 files changed, 13 insertions(+)
 
 diff --git a/examples/server/server-context.cpp b/examples/server/server-context.cpp
-index 6233c9a..935a455 100644
+index 6233c9a..04078c8 100644
 --- a/examples/server/server-context.cpp
 +++ b/examples/server/server-context.cpp
 @@ -594,6 +594,7 @@ void server_slot::reset() {
@@ -33,76 +25,39 @@ index 6233c9a..935a455 100644
      if (spec != nullptr) {
          common_speculative_clear_sequence(spec, id);
      }
-@@ -4361,15 +4362,43 @@ void server_context::batch_pending_prompt(const int32_t n_ubatch, const int32_t
+@@ -4361,6 +4362,13 @@ void server_context::batch_pending_prompt(const int32_t n_ubatch, const int32_t
                              int32_t size_threshold = 20;
                              slot.n_past = prefix.first;
                              slot.n_past_prompt = prefix.second;
++                            // checkpoint where the prompt diverges from the cache, so that the next
++                            // prompt sharing this prefix does not have to be fully reprocessed
 +                            if (params_base.do_checkpoint && prefix.second >= 64 &&
 +                                (int32_t) prefix.second < slot.n_prompt_tokens &&
 +                                (int32_t) prefix.first < (int32_t) slot.cache_tokens.size()) {
-+                                // the prompt diverges from the cached one here; requests sharing
-+                                // this prefix are likely to follow (same system prompt, same chat
-+                                // history), so save a checkpoint at this point while processing
 +                                slot.ckpt_at_divergence = prefix.second;
 +                            }
                              if (!llama_model_supports_partial_kv_reuse(model) &&
                                  slot.n_past < (int32_t) slot.cache_tokens.size()) {
                                  // the cache diverges from the new prompt mid-sequence; this
-                                 // model can only extend or reset a cached sequence (per-position
--                                // side state past the divergence point is already lost)
--                                LLAMA_LOG_INFO("%s: cached sequence diverges at %d/%d and this model does not support partial KV reuse - reprocessing from scratch\n",
--                                        __func__, (int) slot.n_past, (int) slot.cache_tokens.size());
--                                slot.n_past = 0;
--                                slot.n_past_prompt = 0;
-+                                // side state past the divergence point is already lost) -
-+                                // unless a context checkpoint before the divergence holds it
-+                                const llama_pos pos_div = slot.cache_tokens.pos_next(slot.n_past);
-+                                bool has_ckpt = false;
-+                                if (params_base.do_checkpoint) {
-+                                    for (const auto & ck : slot.server_cached_prompt.checkpoints) {
-+                                        if (ck.pos_max >= 0 && ck.pos_max < pos_div) {
-+                                            has_ckpt = true;
-+                                            break;
-+                                        }
-+                                    }
-+                                }
-+                                if (has_ckpt) {
-+                                    LLAMA_LOG_INFO("%s: cached sequence diverges at %d/%d - restoring the last context checkpoint before it\n",
-+                                            __func__, (int) slot.n_past, (int) slot.cache_tokens.size());
-+                                } else {
-+                                    LLAMA_LOG_INFO("%s: cached sequence diverges at %d/%d and this model does not support partial KV reuse - reprocessing from scratch\n",
-+                                            __func__, (int) slot.n_past, (int) slot.cache_tokens.size());
-+                                    // checkpoints past the divergence are useless and would block new
-+                                    // (earlier) checkpoints from being created
-+                                    clear_checkpoints_and_spill(slot.server_cached_prompt.checkpoints);
-+                                    slot.checkpoint_pos = -1;
-+                                    slot.n_past = 0;
-+                                    slot.n_past_prompt = 0;
-+                                }
-                             }
- 
-                             if (slot.n_past > 0 && slot.spec != nullptr &&
-@@ -4553,6 +4582,10 @@ void server_context::batch_pending_prompt(const int32_t n_ubatch, const int32_t
+@@ -4553,6 +4561,10 @@ void server_context::batch_pending_prompt(const int32_t n_ubatch, const int32_t
                      if (params_base.do_checkpoint && slot.n_prompt_tokens - slot.n_past_prompt == params_base.ctx_checkpoints_tolerance) {
                          slot.do_checkpoint = true;
                      }
 +                    if (params_base.do_checkpoint && slot.n_past_prompt == slot.ckpt_at_divergence) {
-+                        slot.do_checkpoint = true;   // end the batch here and save the shared prefix
++                        slot.do_checkpoint = true;
 +                        slot.ckpt_at_divergence = -1;
 +                    }
                      if (slot.n_prompt_tokens - slot.n_past_prompt == 1) {
                          if (slot.n_buffer != 0 && params_base.can_ban_phrases && llama_model_has_recurrent(llama_get_model(slot.ctx))) {
                              slot.do_rewind_chekpoint = true;
 diff --git a/examples/server/server-context.h b/examples/server/server-context.h
-index 7764dcf..a151bde 100644
+index 7764dcf..1dbba1f 100644
 --- a/examples/server/server-context.h
 +++ b/examples/server/server-context.h
-@@ -122,6 +122,9 @@ struct server_slot {
+@@ -122,6 +122,7 @@ struct server_slot {
      llama_pos checkpoint_pos = -1;
      bool do_checkpoint = false;
      bool do_rewind_chekpoint = false;
-+    // prompt index where this prompt diverged from the cached one: a checkpoint is saved
-+    // there so the next request sharing that prefix restores it instead of re-reading
 +    int32_t ckpt_at_divergence = -1;
      bool image_just_processed = false;
  
