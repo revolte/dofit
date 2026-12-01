@@ -45,6 +45,17 @@ def back_off(p, hw, plan):
     return None
 
 
+def parallel_slots(extra):
+    """Number of server slots requested through extra flags (-np N / --parallel N)."""
+    for flag in ("-np", "--parallel"):
+        if flag in extra[:-1]:
+            try:
+                return int(extra[extra.index(flag) + 1])
+            except ValueError:
+                pass
+    return 1
+
+
 def describe(p, plan):
     lo, hi = planner.speed_range(plan)
     ws = plan.breakdown.get("ram_working_set", plan.ram_bytes)
@@ -140,6 +151,11 @@ def main(argv=None):
     reserve = a.vram_reserve * MiB
     if mtp:   # the MTP layer is loaded on the GPU on top of the plan
         reserve += int(p.total_bytes * p.n_nextn / max(1, p.n_layers + p.n_nextn))
+        slots = parallel_slots(extra)
+        if slots > 1:
+            # measured 2026-12-01 (Qwen3.6 MTP, -np 2): the MTP draft pass ran out of GPU
+            # memory mid-request with the default reserve; +1.2 GB per extra slot was stable.
+            reserve += (slots - 1) * 1200 * MiB
     plan, _ = planner.make_plan(p, hw, n_ctx=a.ctx, kv_type=a.kv, vram_reserve=reserve)
 
     print(f"modelfit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")

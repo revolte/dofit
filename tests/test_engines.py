@@ -36,5 +36,14 @@ class Engines(unittest.TestCase):
         self.assertIn("draft-mtp", args)
 
 
+class Slots(unittest.TestCase):
+    def test_parallel_slots(self):
+        from modelfit.run import parallel_slots
+        self.assertEqual(parallel_slots([]), 1)
+        self.assertEqual(parallel_slots(["-np", "2"]), 2)
+        self.assertEqual(parallel_slots(["--parallel", "3", "-t", "8"]), 3)
+        self.assertEqual(parallel_slots(["-np"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
