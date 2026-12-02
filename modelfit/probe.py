@@ -160,6 +160,10 @@ def main(argv=None):
         vram = max(0, hw.vram_free - planner.GPU_RESERVE)
         fits = [(b, q) for _, b, q in local_dense_models()
                 if planner.evaluate(q, hw, q.n_slots, 0, 2048, "f16").gpu_bytes <= vram]
+        if not fits:
+            sys.exit("the GPU probe needs a small dense (non-MoE) model that fits entirely on "
+                     "the GPU, and none was found. Download one first, e.g.:\n"
+                     "  modelfit run hf:Qwen/Qwen3-0.6B-GGUF:Q8_0")
         fits.sort(key=lambda c: (c[0] != path, c[1].total_bytes))
         gpu_models = fits[:1] + [c for c in fits[1:]
                                  if c[1].total_bytes > 1.4 * fits[0][1].total_bytes][-1:]
