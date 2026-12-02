@@ -115,7 +115,7 @@ def main(argv=None):
         where = f"a machine with {a.ram:g} GB RAM" + (f" + {a.vram:g} GB GPU" if a.vram else ", no GPU")
     else:
         hw = hardware.detect()
-        planner.load_calibration(hardware.machine_id(hw))
+        planner.load_calibration(hardware.machine_id(hw), hw)
         where = (f"this machine ({hw.ram_available / GB:.1f} GB RAM free"
                  + (f", GPU {hw.vram_free / GB:.1f} GB free" if hw.gpus else ", no GPU") + ")")
     try:

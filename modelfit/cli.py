@@ -154,13 +154,15 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     if a.cmd == "hw":
-        show_hw(hardware.detect())
+        hw = hardware.detect()
+        planner.load_calibration(hardware.machine_id(hw), hw)
+        show_hw(hw)
         return 0
     if a.ram:
         hw = hardware.manual(a.ram, a.vram)
     else:
         hw = hardware.detect()
-        planner.load_calibration(hardware.machine_id(hw))
+        planner.load_calibration(hardware.machine_id(hw), hw)
     show_hw(hw)
     print(f"Speed calibration: {planner.CAL['source']}"
           + ("" if planner.CAL["source"].startswith("probe") or a.ram

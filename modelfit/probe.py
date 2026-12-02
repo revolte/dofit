@@ -75,6 +75,30 @@ def gen(url, prompt, n=N_GEN, repeats=3):
     return min(samples), prompt_n
 
 
+def thread_candidates(hw):
+    """Thread counts worth trying: one per physical core and, on a hybrid CPU,
+    one per performance core."""
+    counts = [hw.cpu_threads]
+    perf = hardware.performance_cores()
+    if perf and perf < hw.cpu_threads:
+        counts.append(perf)
+    return counts
+
+
+def pick_threads(server, model_path, counts):
+    """Time CPU-only generation with each thread count; return the fastest."""
+    if len(counts) < 2:
+        return counts[0]
+    speeds = {}
+    for n in counts:
+        with serve(server, model_path, 0, n) as url:
+            speeds[n] = 1 / gen(url, PROMPT, n=N_GEN, repeats=2)[0]
+    best = max(speeds, key=speeds.get)
+    print("Threads : " + ", ".join(f"{n} -> {s:.1f} tok/s" for n, s in speeds.items())
+          + f" (CPU only) -> using {best}")
+    return best
+
+
 def disk_read_bw(directory, size=1 << 30):
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"probe-{os.getpid()}.bin")
@@ -151,8 +175,11 @@ def main(argv=None):
     L = p.n_layers
     print(f"Machine : {mid}")
     print(f"Model   : {p.name} ({gb(p.total_bytes)}) -> {path}")
-    entry = {"time": time.strftime("%F %T"), "model": p.name, "threads": threads}
     t_start = time.time()
+    if not a.threads:   # hybrid CPUs: slow cores can hold the fast ones back
+        threads = pick_threads(a.server, path, thread_candidates(hw))
+    entry = {"time": time.strftime("%F %T"), "model": p.name, "threads": threads,
+             "best_threads": threads}
 
     if hw.gpus:
         # Two models of different size, both fully on the GPU: time per token is

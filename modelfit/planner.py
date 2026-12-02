@@ -56,8 +56,9 @@ def speed_range(plan):
 CAL_PATH = os.path.expanduser("~/.config/modelfit/calibration.json")
 
 
-def load_calibration(machine_id):
-    """Use this machine's probe results if `modelfit probe` has been run."""
+def load_calibration(machine_id, hw=None):
+    """Use this machine's probe results if `modelfit probe` has been run. With hw,
+    also use the thread count the probe found fastest on this machine."""
     try:
         with open(CAL_PATH) as f:
             entry = json.load(f).get(machine_id)
@@ -68,6 +69,8 @@ def load_calibration(machine_id):
                                           "cpu_spread", "cpu_attn_bw")
                     if entry.get(k) is not None})
         CAL["source"] = f"probe {entry.get('time', '')}"
+        if hw is not None and entry.get("best_threads"):
+            hw.cpu_threads = int(entry["best_threads"])
     return entry
 
 

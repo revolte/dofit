@@ -258,7 +258,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     a.server = find_server(a.server)
     hw = hardware.detect()
-    planner.load_calibration(hardware.machine_id(hw))
+    planner.load_calibration(hardware.machine_id(hw), hw)
     threads = a.threads or hw.cpu_threads
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     for m in a.models:

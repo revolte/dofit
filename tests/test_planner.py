@@ -116,6 +116,34 @@ class Hardware(unittest.TestCase):
         self.assertGreater(hw.ram_total, 256 * MiB)
         self.assertGreaterEqual(hw.cpu_threads, 1)
 
+    def test_cpulist(self):
+        self.assertEqual(hardware._cpulist("0-3,8,10-11\n"), {0, 1, 2, 3, 8, 10, 11})
+        self.assertEqual(hardware._cpulist(""), set())
+
+    def test_performance_cores(self):
+        perf = hardware.performance_cores()
+        if perf is not None:   # hybrid CPU: fewer fast cores than cores in all
+            self.assertLess(perf, hardware.physical_cores())
+
+    def test_calibrated_thread_count(self):
+        import json, os, tempfile
+        hw = hardware.manual(16, threads=14)
+        mid = hardware.machine_id(hw)
+        saved_path, saved_cal = planner.CAL_PATH, dict(planner.CAL)
+        with tempfile.TemporaryDirectory() as d:
+            planner.CAL_PATH = os.path.join(d, "calibration.json")
+            try:
+                planner.load_calibration(mid, hw)
+                self.assertEqual(hw.cpu_threads, 14)            # no probe yet: unchanged
+                with open(planner.CAL_PATH, "w") as f:
+                    json.dump({mid: {"cpu_bw": 50e9, "threads": 14, "best_threads": 6}}, f)
+                planner.load_calibration(mid, hw)
+                self.assertEqual(hw.cpu_threads, 6)
+            finally:
+                planner.CAL_PATH = saved_path
+                planner.CAL.clear()
+                planner.CAL.update(saved_cal)
+
 
 if __name__ == "__main__":
     unittest.main()

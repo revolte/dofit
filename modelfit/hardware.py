@@ -138,6 +138,38 @@ def machine_state(hw=None):
     return state
 
 
+def _cpulist(text):
+    """Parse a Linux CPU list such as '0-11,16' into a set of CPU numbers."""
+    cpus = set()
+    for part in text.strip().split(","):
+        if part:
+            lo, _, hi = part.partition("-")
+            cpus.update(range(int(lo), int(hi or lo) + 1))
+    return cpus
+
+
+def performance_cores():
+    """Physical performance cores on a hybrid CPU (Intel P-cores), or None when the
+    CPU is not hybrid or this is not Linux. On a hybrid CPU, llama.cpp threads on the
+    slow cores can hold the fast ones back (measured on an i9-13900H, 6P+8E, CPU only:
+    6 threads 51 tok/s, 14 threads 17 tok/s), so `modelfit probe` tries both counts."""
+    try:
+        with open("/sys/devices/cpu_core/cpus") as f:
+            cpus = _cpulist(f.read())
+        if not os.path.exists("/sys/devices/cpu_atom/cpus"):
+            return None
+        cores = set()
+        for c in cpus:
+            d = f"/sys/devices/system/cpu/cpu{c}/topology"
+            with open(f"{d}/physical_package_id") as f:
+                pkg = f.read().strip()
+            with open(f"{d}/core_id") as f:
+                cores.add((pkg, f.read().strip()))
+        return len(cores) or None
+    except (OSError, ValueError):
+        return None
+
+
 def physical_cores():
     """Best llama.cpp thread count: one per physical core. Hyper-threads compete
     for the same memory bandwidth (measured: 16 threads 17.0 tok/s vs 22 -> 13.1

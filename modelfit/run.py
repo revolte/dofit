@@ -108,7 +108,7 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--host", default="127.0.0.1",
                     help="use 0.0.0.0 to allow other devices on your network")
-    ap.add_argument("--threads", type=int, help="default: one per physical core")
+    ap.add_argument("--threads", type=int, help="default: the fastest count found by `modelfit probe`, else one per physical core")
     ap.add_argument("--vram-reserve", type=int, default=planner.GPU_RESERVE // MiB,
                     metavar="MB", help="GPU memory to leave free (default %(default)s)")
     ap.add_argument("--retries", type=int, default=4,
@@ -140,7 +140,7 @@ def main(argv=None):
             find_server(a.server)              # prints install instructions and exits
             sys.exit(f"no {a.engine} llama-server found")
     hw = hardware.detect()
-    planner.load_calibration(hardware.machine_id(hw))
+    planner.load_calibration(hardware.machine_id(hw), hw)
     threads = a.threads or hw.cpu_threads
     if variant:
         p, _ = hf.fetch_profile(variant)  # exact plan from the remote header
