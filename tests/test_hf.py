@@ -95,8 +95,15 @@ class Recommends(unittest.TestCase):
         self.assertEqual(r["variant"].quant, "Q6_K")
 
     def test_too_big(self):
-        r = recommend.evaluate_repo("u/Q30", hardware.manual(4), 8192, 10)
+        r = recommend.evaluate_repo("u/Q30", hardware.manual(2), 8192, 10)
         self.assertTrue(r.get("too_big"))
+
+    def test_moe_bigger_than_memory_is_planned(self):
+        # a MoE file larger than RAM + VRAM streams experts from disk: plan it, let
+        # the speed estimate decide (here: too slow at 10 tok/s, but not "too big")
+        r = recommend.evaluate_repo("u/Q30", hardware.manual(8), 8192, 10)
+        self.assertFalse(r.get("too_big"))
+        self.assertIn("plan", r)
 
     def test_too_slow(self):
         r = recommend.evaluate_repo("u/Q30", hardware.manual(16), 8192, 500)

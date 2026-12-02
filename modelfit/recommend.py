@@ -19,6 +19,7 @@ from . import hardware, hf, planner
 GB = 1e9
 MAX_BPW = 6.8        # up to Q6_K: above it quality gains are negligible, speed drops
 LOW_BPW = 3.6        # below ~Q3_K_M quality loss becomes noticeable
+BIGGER_THAN_MEMORY = 3.0   # consider files up to this many times RAM + VRAM (MoE streaming)
 
 
 def _bpw(variant, prof):
@@ -40,8 +41,11 @@ def evaluate_repo(repo, hw, ctx, min_speed):
         return {**res, "error": f"listing failed: {e}"}
     if not variants:
         return {**res, "error": "no GGUF files"}
+    # Files bigger than RAM + VRAM are still candidates: a MoE model reads only its
+    # active experts per token, so the rest can stay on disk (mmap). The plan's speed
+    # estimate (which charges the disk reads) decides; dense models never stream.
     total_mem = hw.ram_total + sum(g.vram_total for g in hw.gpus)
-    usable = [v for v in variants if v.size < total_mem]
+    usable = [v for v in variants if v.size < total_mem * BIGGER_THAN_MEMORY]
     if not usable:
         return {**res, "too_big": True, "smallest": variants[0]}
 
@@ -129,7 +133,10 @@ def main(argv=None):
     with cf.ThreadPoolExecutor(max_workers=6) as pool:
         futs = {pool.submit(evaluate_repo, r, hw, a.ctx, a.min_speed): r for r in repos}
         for i, f in enumerate(cf.as_completed(futs), 1):
-            results.append(f.result())
+            try:
+                results.append(f.result())
+            except Exception as e:   # one odd model header must not stop the ranking
+                results.append({"repo": futs[f], "error": f"{type(e).__name__}: {e}"})
             print(f"\r  {i}/{len(repos)} checked", end="", flush=True)
     print()
 

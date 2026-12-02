@@ -99,7 +99,47 @@ def pick_threads(server, model_path, counts):
     return best
 
 
-def disk_read_bw(directory, size=1 << 30):
+def disk_random_bw(path, size, block=128 << 10, threads=6, total=512 << 20):
+    """Random reads of the kernel's read-ahead size from several threads: how MoE
+    experts that are not in RAM come in (mmap page faults while generating)."""
+    import random
+    import threading
+    evict(path)
+    fd = os.open(path, os.O_RDONLY)
+    n = total // block // threads
+
+    def work(seed):
+        r = random.Random(seed)
+        for _ in range(n):
+            os.pread(fd, block, r.randrange(0, size - block) // 4096 * 4096)
+    try:
+        t0 = time.time()
+        ts = [threading.Thread(target=work, args=(i,)) for i in range(threads)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        return n * threads * block / (time.time() - t0)
+    finally:
+        os.close(fd)
+
+
+def random_read_file(extra=()):
+    """The biggest GGUF file we own (eviction needs write access on kernel 7): random
+    reads over a span of many GB, like a big model's experts. A small file just
+    written may still sit in the drive's own cache and read far too fast (2.8 vs 1.6
+    GB/s measured)."""
+    from .gguf_reader import shard_paths
+    files = set()
+    for p in list(extra) + [p for _, p in local_models()]:
+        for s in shard_paths(p):
+            if os.path.isfile(s) and os.access(s, os.W_OK):
+                files.add(s)
+    files = sorted(files, key=os.path.getsize)
+    return files[-1] if files and os.path.getsize(files[-1]) >= 4 << 30 else None
+
+
+def disk_read_bw(directory, size=1 << 30, big_file=None):
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"probe-{os.getpid()}.bin")
     chunk = os.urandom(16 << 20)
@@ -114,7 +154,10 @@ def disk_read_bw(directory, size=1 << 30):
         with open(path, "rb", buffering=0) as f:
             while f.read(16 << 20):
                 pass
-        return size / (time.time() - t0)
+        seq = size / (time.time() - t0)
+        if big_file:
+            return seq, disk_random_bw(big_file, os.path.getsize(big_file))
+        return seq, disk_random_bw(path, size)
     finally:
         with contextlib.suppress(OSError):
             os.unlink(path)
@@ -164,6 +207,8 @@ def main(argv=None):
     ap.add_argument("--model", help="GGUF path or Ollama name (default: smallest local)")
     ap.add_argument("--server", help="path to llama-server (default: auto-detect)")
     ap.add_argument("--threads", type=int)
+    ap.add_argument("--disk-file", help="a big model file of yours (>= 4 GB) for the random-read "
+                    "test (default: the biggest one modelfit finds)")
     a = ap.parse_args(argv)
     a.server = find_server(a.server)
 
@@ -254,9 +299,15 @@ def main(argv=None):
         print(f"          -> using {cpu_bw/1e9:.1f} GB/s, model-to-model spread "
               f"{spread:.0%}")
 
-    disk_bw = disk_read_bw(os.path.expanduser("~/.cache/modelfit"))
-    entry["disk_bw"] = disk_bw
-    print(f"Disk    : {disk_bw/1e9:.2f} GB/s sequential read")
+    disk_bw, disk_rand_bw = disk_read_bw(os.path.expanduser("~/.cache/modelfit"),
+                                         big_file=random_read_file(
+                                             [a.disk_file] if a.disk_file else [path]))
+    entry.update(disk_bw=disk_bw, disk_rand_bw=disk_rand_bw)
+    print(f"Disk    : {disk_bw/1e9:.2f} GB/s sequential, {disk_rand_bw/1e9:.2f} GB/s random "
+          "(MoE experts that do not fit in RAM)")
+    if not random_read_file([a.disk_file] if a.disk_file else [path]):
+        print("          (random reads used a small scratch file and may read too fast; "
+              "pass --disk-file with a big model of yours)")
 
     noise = max(NOISE) if NOISE else 0.0
     entry["noise"] = noise

@@ -13,6 +13,7 @@ import time
 import urllib.request
 
 from . import hardware, planner
+from .gguf_reader import shard_paths
 from .cli import resolve
 from .gguf_reader import read_gguf
 
@@ -48,12 +49,14 @@ LONG_PROMPT = ("Summarise the following meeting notes into action items. " + " "
 
 
 def evict_page_cache(path):
-    """Drop a file's pages from the OS page cache (no root needed) -> cold start."""
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-    finally:
-        os.close(fd)
+    """Drop a model's pages (every part of a split model) from the OS page cache
+    (no root needed) -> cold start."""
+    for p in shard_paths(path):
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
 
 
 def _get(url, timeout=2):

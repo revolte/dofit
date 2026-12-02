@@ -4,6 +4,7 @@ Reads only metadata and tensor descriptors (never the weights), so it is fast
 even for 100+ GB model files.
 """
 import os
+import re
 import struct
 from dataclasses import dataclass, field
 
@@ -96,10 +97,29 @@ class _SkippedArray:
         return f"<array len={self.count}>"
 
 
+def shard_paths(path):
+    """All files of a split model ('...-00001-of-00003.gguf'), else just [path]."""
+    m = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", path)
+    if not m:
+        return [path]
+    n = int(m.group(2))
+    return [path[:m.start()] + f"-{i:05d}-of-{n:05d}.gguf" for i in range(1, n + 1)]
+
+
 def read_gguf(path):
-    """Read a local GGUF file's header (metadata + tensor table)."""
-    with open(path, "rb") as fh:
-        return read_gguf_stream(fh, os.path.getsize(path), path)
+    """Read a local GGUF file's header (metadata + tensor table). For a split model,
+    the tensors of every part are included (the first part may hold none)."""
+    model = None
+    for p in shard_paths(path):
+        if not os.path.exists(p):
+            raise FileNotFoundError(f"missing part of split model: {p}")
+        with open(p, "rb") as fh:
+            m = read_gguf_stream(fh, os.path.getsize(p), p)
+        if model is None:
+            model = m
+        else:
+            model.tensors.extend(m.tensors)
+    return model
 
 
 def read_gguf_stream(fh, file_size, path):

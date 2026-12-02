@@ -34,10 +34,19 @@ TOKEN_OVERHEAD = 4.6e-3
 DEFAULT_GPU_BW = 166e9
 DEFAULT_CPU_BW = 39.4e9
 DEFAULT_DISK_BW = 2e9
+# Expert misses are page faults: scattered ~128 KiB reads (the kernel's read-ahead),
+# far slower than a sequential read. Measured on a P16v NVMe: 3.4 GB/s sequential,
+# 1.6 GB/s random 128 KiB x 6 threads, 1.1 GB/s effective during generation.
+DISK_RAND_SHARE = 0.47   # random/sequential on that NVMe; used until `probe` measures it
+
+
+def disk_rand_bw():
+    return CAL.get("disk_rand_bw") or CAL["disk_bw"] * DISK_RAND_SHARE
 CPU_LAYER_OVERHEAD = 0.33e-3  # thread sync per layer computed on CPU
 # Active speed calibration. Defaults = the reference machine above; replaced by
 # load_calibration() with numbers measured by `modelfit probe` on this machine.
 CAL = {"gpu_bw": DEFAULT_GPU_BW, "cpu_bw": DEFAULT_CPU_BW, "disk_bw": DEFAULT_DISK_BW,
+       "disk_rand_bw": None,
        "token_overhead": TOKEN_OVERHEAD, "cpu_spread": 0.35,
        # CPU attention processes the KV cache far slower than it reads weights
        # (measured ~11 GB/s vs ~65 GB/s): long chats slow CPU layers down a lot.
@@ -65,8 +74,8 @@ def load_calibration(machine_id, hw=None):
     except (OSError, ValueError):
         entry = None
     if entry:
-        CAL.update({k: entry[k] for k in ("gpu_bw", "cpu_bw", "disk_bw", "token_overhead",
-                                          "cpu_spread", "cpu_attn_bw")
+        CAL.update({k: entry[k] for k in ("gpu_bw", "cpu_bw", "disk_bw", "disk_rand_bw",
+                                          "token_overhead", "cpu_spread", "cpu_attn_bw")
                     if entry.get(k) is not None})
         CAL["source"] = f"probe {entry.get('time', '')}"
         if hw is not None and entry.get("best_threads"):
@@ -89,6 +98,13 @@ def save_calibration(machine_id, entry):
 # MoE with experts in RAM (single-model fit: Qwen3-30B-A3B, see results/):
 MOE_CPU_LAYER_OVERHEAD = 0.52e-3  # GPU->CPU->GPU hand-off per layer with CPU experts
 MOE_WORKING_SET = 0.5             # share of CPU expert bytes actually touched (mmap)
+# When the experts do not fit in RAM, routing over many tokens touches nearly all of
+# them (8 of 256 per token: ~96% touched after 100 tokens), but unevenly: hot experts
+# stay cached and only the long tail comes from disk. Share of expert reads that miss
+# the page cache = this x overflow (the part of the CPU-side weights that does not fit
+# in free RAM). Measured: Ornith-1.5-122B on a P16v, overflow 0.42 -> 3.4-5.2%;
+# Qwen3-30B-A3B on the reference laptop, 0.63 -> ~3.3%, 0.71 -> ~6.8%.
+MOE_MISS_SLOPE = 0.08
 
 # arch -> (pattern, dense_first) as in llama.cpp's load_swa_pattern() calls.
 # Only applied when the model has attention.sliding_window set.
@@ -149,7 +165,11 @@ class ModelProfile:
         return self.n_expert_used / self.n_expert if self.is_moe else 1.0
 
 
-def _per_layer(value, n):
+def _per_layer(value, n, default=0):
+    if isinstance(value, list) and not value:   # some headers store an empty array
+        value = default
+    if isinstance(value, list) and not value:
+        value = 0
     if isinstance(value, list):
         return [int(v) for v in value][:n] + [int(value[-1])] * max(0, n - len(value))
     return [int(value or 0)] * n
@@ -198,7 +218,7 @@ def profile(model):
     n_layers = n_layers_all - n_nextn  # MTP layers are not loaded by default
     n_embd = int(model.get("embedding_length", 0))
     n_head = _per_layer(model.get("attention.head_count", 0), n_layers)
-    n_head_kv = _per_layer(model.get("attention.head_count_kv", n_head), n_layers)
+    n_head_kv = _per_layer(model.get("attention.head_count_kv", n_head), n_layers, n_head)
     head_dim_default = n_embd // max(1, n_head[0]) if n_head and n_head[0] else 0
     k_len = int(model.get("attention.key_length", head_dim_default))
     v_len = int(model.get("attention.value_length", k_len))
@@ -401,13 +421,17 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
     if p.is_moe:
         t += sum(1 for i in gpu_layers if exp_cpu(i)) * MOE_CPU_LAYER_OVERHEAD
     if c_read:
-        if streaming:
-            # share of reads that miss the page cache and hit the disk. Dense
-            # models read every weight each token (linear); MoE routing is skewed,
-            # so hot experts stay cached and misses grow much more slowly.
+        if p.is_moe and ram_total > ram_free:
+            # Experts beyond free RAM: share of expert reads that miss the page cache
+            # (skewed routing keeps hot experts cached), paid as random disk reads.
+            over = (ram_total - ram_free) / max(1, ram_total)
+            miss = MOE_MISS_SLOPE * over
+            t += c_read * (1 - miss) / cpu_bw + c_read * miss / disk_rand_bw()
+            streaming = streaming or miss > 0.01
+        elif streaming:
+            # dense: every weight is read each token, so misses grow linearly
             over = (ram_need - ram_free) / max(1, ram_need)
-            miss = min(1.0, over ** 2 if p.is_moe else over)
-            t += c_read * (1 - miss) / cpu_bw + c_read * miss / disk_bw
+            t += c_read * (1 - over) / cpu_bw + c_read * over / disk_bw
         else:
             t += c_read / cpu_bw
     # attention reads the KV cache of every token so far
@@ -427,6 +451,8 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
     else:
         strategy = f"partial GPU offload ({ngl}/{slots} slots on GPU)"
     b["ram_working_set"] = int(ram_need)
+    if p.is_moe and ram_total > ram_free:
+        b["moe_miss"] = MOE_MISS_SLOPE * (ram_total - ram_free) / max(1, ram_total)
     b["read_gpu"], b["read_cpu"] = int(g_read), int(c_read)
     return Plan(strategy, n_ctx, kv_type, ngl, k, gpu_total, ram_total,
                 streaming, speed, speed_long, b)
@@ -470,8 +496,15 @@ def make_plan(p, hw, n_ctx=None, kv_type=None, vram_reserve=None, **bw):
     candidates.sort(key=score)
     best = candidates[0]
     if best.disk_streaming and p.is_moe:
-        best.notes.append("expert working set slightly exceeds free RAM: some expert "
-                          "reads come from disk. Closing other apps will speed it up.")
+        over = best.ram_bytes - max(0, hw.ram_available - RAM_RESERVE)
+        best.notes.append(
+            f"the experts need {over / GiB:.0f} GB more than the free RAM: rarely used ones "
+            f"stay on disk (~{best.breakdown.get('moe_miss', 0):.0%} of expert reads, after "
+            "warm-up). Closing other apps speeds it up.")
+        best.notes.append(
+            "the first answers after start and long prompts are slow: reading a prompt touches "
+            "nearly every expert, so much of the model is read from disk (measured: 122B model, "
+            "2x RAM: 4-13 tok/s prompt reading, 3.5 tok/s at first, 6-7 tok/s once warm)")
     elif best.disk_streaming:
         best.notes.append("weights exceed free RAM: part streams from disk via mmap "
                           "(slow). A smaller quant (e.g. Q3_K / IQ2) would fit.")
