@@ -17,8 +17,9 @@ model), looks at your hardware, and works out how to run the model with
 - **which models and compression levels** from Hugging Face your machine can run at all;
 - and it **starts the model for you**, backing off automatically if the GPU runs out of memory.
 
-It is a single Python package with no dependencies. It runs on Linux and macOS;
-Windows is best effort.
+It is a single Python package with no dependencies. It is developed and measured on
+Linux; macOS and Windows are supported (RAM, CPU cores incl. Intel P/E cores, NVIDIA
+GPUs, disk speed) but not yet tested on real machines: reports welcome.
 
 ## Install
 
@@ -30,9 +31,15 @@ pipx install .
 
 You also need **llama-server** from llama.cpp to actually run models. Install
 it from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases),
-your package manager (`brew install llama.cpp`), or build it yourself. modelfit
-finds it on your `PATH`, or you can set `MODELFIT_LLAMA_SERVER=/path/to/llama-server`.
-Planning and recommending work without it.
+your package manager (`brew install llama.cpp` on macOS, `winget install llama.cpp`
+on Windows), or build it yourself. modelfit finds it on your `PATH`, in `~/llama.cpp`
+(a release zip unpacked there), or you can set
+`MODELFIT_LLAMA_SERVER=/path/to/llama-server`. Planning and recommending work without it,
+and so does `translate --provider gemini|openrouter` (online, with a free key).
+
+On Windows, use PowerShell; set a key with `setx GEMINI_API_KEY <key>` and open a new
+window. `bench --cold` cannot drop a model from the file cache on macOS or Windows
+(it says so and measures a warm start).
 
 ## Quick start
 

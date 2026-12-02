@@ -151,7 +151,7 @@ def fetch_profile(variant):
     """Exact ModelProfile of a variant, read from its remote header(s). Cached."""
     cp = _cache_path(variant)
     if os.path.exists(cp):
-        with open(cp) as f:
+        with open(cp, encoding="utf-8") as f:
             d = json.load(f)
         if d.get("_size") == variant.size:
             d.pop("_size")
@@ -168,7 +168,7 @@ def fetch_profile(variant):
     prof = planner.profile(model)
     prof.name = model.metadata.get("general.name") or variant.repo.split("/")[-1]
     os.makedirs(CACHE, exist_ok=True)
-    with open(cp, "w") as f:
+    with open(cp, "w", encoding="utf-8") as f:
         json.dump({**dataclasses.asdict(prof), "_size": variant.size}, f)
     return prof, fetched
 

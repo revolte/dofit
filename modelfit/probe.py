@@ -22,7 +22,7 @@ from . import hardware, planner
 from .bench import LONG_PROMPT, find_server, PROMPT, _get, _post, _supports
 from .cli import gb, local_models, resolve
 from .gguf_reader import read_gguf
-from .pagecache import evict
+from .pagecache import ALIGN, UncachedFile
 
 SHORT_PROMPT = "List three facts about the planet Mars."
 N_GEN = 64
@@ -104,14 +104,14 @@ def disk_random_bw(path, size, block=128 << 10, threads=6, total=512 << 20):
     experts that are not in RAM come in (mmap page faults while generating)."""
     import random
     import threading
-    evict(path)
-    fd = os.open(path, os.O_RDONLY)
     n = total // block // threads
+    files = [UncachedFile(path) for _ in range(threads)]     # one handle per thread
 
     def work(seed):
         r = random.Random(seed)
+        f = files[seed]
         for _ in range(n):
-            os.pread(fd, block, r.randrange(0, size - block) // 4096 * 4096)
+            f.read_at(block, r.randrange(0, size - block) // ALIGN * ALIGN)
     try:
         t0 = time.time()
         ts = [threading.Thread(target=work, args=(i,)) for i in range(threads)]
@@ -121,11 +121,12 @@ def disk_random_bw(path, size, block=128 << 10, threads=6, total=512 << 20):
             t.join()
         return n * threads * block / (time.time() - t0)
     finally:
-        os.close(fd)
+        for f in files:
+            f.close()
 
 
 def random_read_file(extra=()):
-    """The biggest GGUF file we own (eviction needs write access on kernel 7): random
+    """The biggest GGUF file we own (Linux eviction needs write access on kernel 7): random
     reads over a span of many GB, like a big model's experts. A small file just
     written may still sit in the drive's own cache and read far too fast (2.8 vs 1.6
     GB/s measured)."""
@@ -149,11 +150,14 @@ def disk_read_bw(directory, size=1 << 30, big_file=None):
                 f.write(chunk)
             f.flush()
             os.fsync(f.fileno())
-        evict(path)
         t0 = time.time()
-        with open(path, "rb", buffering=0) as f:
-            while f.read(16 << 20):
-                pass
+        with UncachedFile(path) as f:
+            offset = 0
+            while offset < size:
+                got = f.read_at(len(chunk), offset)
+                if not got:
+                    break
+                offset += got
         seq = size / (time.time() - t0)
         if big_file:
             return seq, disk_random_bw(big_file, os.path.getsize(big_file))

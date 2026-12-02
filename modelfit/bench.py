@@ -9,11 +9,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
 from . import hardware, planner
 from .gguf_reader import shard_paths
+from .pagecache import evict
 from .cli import resolve
 from .gguf_reader import read_gguf
 
@@ -25,10 +27,10 @@ SERVER_HINT = ("llama-server not found. Install llama.cpp (https://github.com/gg
 
 def find_server(explicit=None):
     """llama-server: --server, $MODELFIT_LLAMA_SERVER, PATH, then common build dirs."""
+    from .engines import LLAMA_DIRS, SERVER_EXE
     for cand in (explicit, os.environ.get("MODELFIT_LLAMA_SERVER"),
                  shutil.which("llama-server"),
-                 os.path.expanduser("~/llama.cpp/build/bin/llama-server"),
-                 os.path.expanduser("~/llm-tools/llama.cpp/build/bin/llama-server")):
+                 *[os.path.expanduser(os.path.join(d, SERVER_EXE)) for d in LLAMA_DIRS]):
         if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     sys.exit(SERVER_HINT if not explicit else f"llama-server not found at {explicit}")
@@ -50,13 +52,8 @@ LONG_PROMPT = ("Summarise the following meeting notes into action items. " + " "
 
 def evict_page_cache(path):
     """Drop a model's pages (every part of a split model) from the OS page cache
-    (no root needed) -> cold start."""
-    for p in shard_paths(path):
-        fd = os.open(p, os.O_RDONLY)
-        try:
-            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-        finally:
-            os.close(fd)
+    (no root needed) -> cold start. False where the OS cannot (macOS, Windows)."""
+    return all([evict(p) for p in shard_paths(path)])
 
 
 def _get(url, timeout=2):
@@ -86,10 +83,17 @@ def _gpu_used_by(pid):
 
 
 def _rss(pid):
-    with open(f"/proc/{pid}/status") as f:
-        for line in f:
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1]) * 1024
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        try:
+            import psutil  # optional, for macOS / Windows
+            return psutil.Process(pid).memory_info().rss
+        except Exception:
+            pass
     return None
 
 
@@ -104,7 +108,7 @@ def parse_buffers(log):
 
 def _start(args, log_path, port, timeout=600):
     """Start llama-server; return (proc, load seconds, error or None)."""
-    with open(log_path, "w") as log:
+    with open(log_path, "w", encoding="utf-8") as log:
         proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
     t0 = time.time()
     while True:
@@ -143,7 +147,7 @@ def run(model_path, plan, server, threads, port=8099, n_predict=128, extra=(),
     if _supports(server, "--fit"):
         args += ["--fit", "off"]  # measure *our* plan, not llama.cpp's auto-fit
     result = {"cmd": " ".join(args)}
-    log_path = f"/tmp/modelfit-bench-{os.getpid()}.log"
+    log_path = os.path.join(tempfile.gettempdir(), f"modelfit-bench-{os.getpid()}.log")
 
     # Phase 1: buffer sizes are only logged at -lv 4, but verbose logging slows
     # CPU generation by ~17%, so measure memory and speed in separate starts.
@@ -151,7 +155,7 @@ def run(model_path, plan, server, threads, port=8099, n_predict=128, extra=(),
     if not err:
         result["gpu_process_bytes"] = _gpu_used_by(proc.pid)
     _stop(proc)
-    with open(log_path) as f:
+    with open(log_path, encoding="utf-8", errors="replace") as f:
         log = f.read()
     result["buffers"] = parse_buffers(log)
     if err:
@@ -160,8 +164,9 @@ def run(model_path, plan, server, threads, port=8099, n_predict=128, extra=(),
         return result
 
     # Phase 2: speed, at normal verbosity.
-    if cold:
-        evict_page_cache(model_path)
+    if cold and not evict_page_cache(model_path):
+        print("  --cold: this system cannot drop the model from its file cache without "
+              "admin rights; the result may be a warm start", file=sys.stderr)
     proc, load_s, err = _start(args, log_path, port)
     result["load_s"] = round(load_s, 1)
     try:
@@ -189,7 +194,7 @@ def run(model_path, plan, server, threads, port=8099, n_predict=128, extra=(),
             result["rss_bytes"] = _rss(proc.pid)
     finally:
         _stop(proc)
-        with open(log_path) as f:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
             log = f.read()
         os.unlink(log_path)
     if "error" in result:
@@ -282,7 +287,7 @@ def main(argv=None):
         plan = planner.evaluate(p, hw, plan.ngl, plan.n_cpu_moe, plan.n_ctx, plan.kv_type,
                                 depth=meas.get("gen_depth", planner.DEPTH_SHORT))
         report(m, p, plan, pred, meas)
-        with open(a.out, "a") as f:
+        with open(a.out, "a", encoding="utf-8") as f:
             f.write(json.dumps({"model": m, "time": time.strftime("%F %T"),
                                 "plan": vars(plan), "predicted": pred,
                                 "measured": meas, "threads": threads,

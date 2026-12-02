@@ -31,7 +31,7 @@ def ollama_models():
         for dirpath, _, files in os.walk(mdir):
             for f in files:
                 try:
-                    with open(os.path.join(dirpath, f)) as fh:
+                    with open(os.path.join(dirpath, f), encoding="utf-8", errors="replace") as fh:
                         manifest = json.load(fh)
                 except (OSError, ValueError):
                     continue
@@ -128,7 +128,19 @@ HELP = {"plan": "show the best way to run one model on this (or another) machine
         "memory": "show, export and correct the translation memory"}
 
 
+def _safe_console():
+    """Windows consoles and redirected output may use a code page without é, →, ...:
+    print a replacement character rather than crash."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main(argv=None):
+    _safe_console()
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] and argv[0] in SUBTOOLS:
         import importlib

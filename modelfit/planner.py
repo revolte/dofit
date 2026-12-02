@@ -76,7 +76,7 @@ def load_calibration(machine_id, hw=None):
     """Use this machine's probe results if `modelfit probe` has been run. With hw,
     also use the thread count the probe found fastest on this machine."""
     try:
-        with open(CAL_PATH) as f:
+        with open(CAL_PATH, encoding="utf-8") as f:
             entry = json.load(f).get(machine_id)
     except (OSError, ValueError):
         entry = None
@@ -93,12 +93,12 @@ def load_calibration(machine_id, hw=None):
 def save_calibration(machine_id, entry):
     os.makedirs(os.path.dirname(CAL_PATH), exist_ok=True)
     try:
-        with open(CAL_PATH) as f:
+        with open(CAL_PATH, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         data = {}
     data[machine_id] = entry
-    with open(CAL_PATH, "w") as f:
+    with open(CAL_PATH, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
 
@@ -281,7 +281,7 @@ def profile(model):
     rs = (max(0, d_conv - 1) * (d_inner + 2 * n_group * d_state) + d_state * d_inner) * 4
     quant = max(type_bytes, key=type_bytes.get) if type_bytes else "?"
     return ModelProfile(
-        name=model.metadata.get("general.name") or model.path.rsplit("/", 1)[-1],
+        name=model.metadata.get("general.name") or os.path.basename(model.path),
         arch=model.arch, n_layers=n_layers, n_params_b=n_params / 1e9,
         quant=quant, n_ctx_train=int(model.get("context_length", 4096)),
         n_vocab=model.array_lengths.get("tokenizer.ggml.tokens",

@@ -81,7 +81,7 @@ def describe(p, plan):
 
 def launch(cmd, log_path, port, host, timeout=900, env=None):
     """Start llama-server; return (proc, None) once healthy or (proc, log tail)."""
-    log = open(log_path, "w")
+    log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                             env=dict(os.environ, **(env or {})))
     t0 = time.time()
@@ -89,7 +89,7 @@ def launch(cmd, log_path, port, host, timeout=900, env=None):
     while True:
         if proc.poll() is not None:
             log.close()
-            with open(log_path, errors="replace") as f:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
                 return proc, f.read()[-3000:]
         try:
             if _get(f"http://{probe_host}:{port}/health")[0] == 200:
@@ -246,7 +246,8 @@ def main(argv=None):
     # SIGTERM (kill, systemd, docker) and SIGHUP (terminal closed) must also stop
     # llama-server, or it would keep running and hold the GPU memory.
     signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGHUP, _stop)
+    if hasattr(signal, "SIGHUP"):           # not on Windows
+        signal.signal(signal.SIGHUP, _stop)
     signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
         return proc.wait()

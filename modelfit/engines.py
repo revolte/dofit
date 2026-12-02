@@ -24,7 +24,9 @@ import shutil
 import subprocess
 
 IK_DIRS = ["~/ik_llama.cpp/build/bin", "~/llm-tools/ik_llama.cpp/build/bin"]
-LLAMA_DIRS = ["~/llama.cpp/build/bin", "~/llm-tools/llama.cpp/build/bin"]
+# build folders, and a release zip unpacked into ~/llama.cpp (Windows, macOS)
+LLAMA_DIRS = ["~/llama.cpp/build/bin", "~/llm-tools/llama.cpp/build/bin", "~/llama.cpp"]
+SERVER_EXE = "llama-server.exe" if os.name == "nt" else "llama-server"
 _HELP = {}
 
 
@@ -56,7 +58,7 @@ def find_engines(explicit=None):
         return [(kind_of(p), p)] if p else []
     found = []
     for env, dirs in (("MODELFIT_IK_SERVER", IK_DIRS), ("MODELFIT_LLAMA_SERVER", LLAMA_DIRS)):
-        cands = [os.environ.get(env)] + [d + "/llama-server" for d in dirs]
+        cands = [os.environ.get(env)] + [os.path.join(d, SERVER_EXE) for d in dirs]
         if env == "MODELFIT_LLAMA_SERVER":
             cands.insert(1, shutil.which("llama-server"))
         for c in cands:
