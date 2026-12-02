@@ -15,8 +15,10 @@ MEASURED = load_measured()
 
 def _plan(case, hw, depth=planner.DEPTH_SHORT):
     p = load_profile(case["model"])
+    # the recorded runs used llama.cpp's default batch (512)
     return planner.evaluate(p, hw, case["ngl"], case["n_cpu_moe"], case["n_ctx"],
-                            case["kv_type"], depth=depth)
+                            case["kv_type"], depth=depth,
+                            n_ubatch=case.get("n_ubatch", planner.N_UBATCH))
 
 
 class MemoryMatchesLlamaCpp(unittest.TestCase):

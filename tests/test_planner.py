@@ -73,6 +73,20 @@ class Plans(unittest.TestCase):
         self.assertEqual(planner.kv_bytes(p, 8192, "f16", range(p.n_layers)),
                          planner.kv_bytes(p, 8192, "f16", attn))
 
+    def test_moe_with_experts_in_ram_reads_prompts_in_big_batches(self):
+        p = load_profile("qwen3-30b-a3b")
+        hw = test_machine()
+        moe = planner.evaluate(p, hw, p.n_slots, 20, 8192, "f16")
+        gpu = planner.evaluate(p, hw, p.n_slots, 0, 8192, "f16")
+        self.assertEqual(moe.n_ubatch, planner.MOE_UBATCH)
+        self.assertEqual(gpu.n_ubatch, planner.N_UBATCH)
+        args = moe.server_args("m", 6)
+        self.assertEqual(args[args.index("-ub") + 1], str(planner.MOE_UBATCH))
+        self.assertNotIn("-ub", gpu.server_args("m", 6))
+        small = planner.evaluate(p, hw, p.n_slots, 20, 8192, "f16", n_ubatch=512)
+        self.assertEqual(moe.breakdown["gpu_compute"] - small.breakdown["gpu_compute"],
+                         planner.MOE_UBATCH_EXTRA)
+
     def test_server_args(self):
         plan = planner.Plan("MoE", 8192, "q8_0", 49, n_cpu_moe=37)
         a = plan.server_args("m.gguf", 16)
@@ -83,10 +97,23 @@ class Plans(unittest.TestCase):
 
 
 class BackOff(unittest.TestCase):
+    def test_big_prompt_batch_goes_first(self):
+        p = load_profile("qwen3-30b-a3b")
+        hw = test_machine()
+        plan = planner.evaluate(p, hw, p.n_slots, 20, 8192, "f16")
+        self.assertEqual(plan.n_ubatch, planner.MOE_UBATCH)
+        smaller = run.back_off(p, hw, plan)
+        self.assertEqual((smaller.n_ubatch, smaller.n_cpu_moe), (planner.N_UBATCH, 20))
+        self.assertLess(smaller.gpu_bytes, plan.gpu_bytes)
+        again = run.back_off(p, hw, smaller)
+        self.assertEqual(again.n_ubatch, planner.N_UBATCH)   # stays small
+        self.assertGreater(again.n_cpu_moe, 20)
+
     def test_moe_moves_more_experts_to_ram(self):
         p = load_profile("qwen3-30b-a3b")
         hw = test_machine()
         plan, _ = planner.make_plan(p, hw)
+        plan = run.back_off(p, hw, plan)          # first step: smaller prompt batch
         smaller = run.back_off(p, hw, plan)
         self.assertGreater(smaller.n_cpu_moe, plan.n_cpu_moe)
         self.assertLess(smaller.gpu_bytes, plan.gpu_bytes)

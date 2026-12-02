@@ -32,17 +32,25 @@ BIND_MARKERS = ("couldn't bind", "address already in use", "failed to bind")
 
 
 def back_off(p, hw, plan):
-    """One step less GPU memory, or None if there is nothing left to move."""
+    """One step less GPU memory, or None if there is nothing left to move.
+    First the big prompt batch goes back to 512 tokens: the compute buffers (main and
+    MTP) shrink by hundreds of MiB, which moving layers off the GPU barely changes."""
     L = p.n_layers
+    if plan.n_ubatch > planner.N_UBATCH:
+        return planner.evaluate(p, hw, plan.ngl, plan.n_cpu_moe, plan.n_ctx, plan.kv_type,
+                                n_ubatch=planner.N_UBATCH)
     if p.is_moe and plan.ngl == p.n_slots and plan.n_cpu_moe < L:
         step = max(1, L // 12)
         return planner.evaluate(p, hw, plan.ngl, min(L, plan.n_cpu_moe + step),
-                                plan.n_ctx, plan.kv_type)
+                                plan.n_ctx, plan.kv_type, n_ubatch=plan.n_ubatch)
     if plan.ngl > 0:
         step = max(1, (L + 1) // 10)
         return planner.evaluate(p, hw, max(0, plan.ngl - step), plan.n_cpu_moe,
-                                plan.n_ctx, plan.kv_type)
+                                plan.n_ctx, plan.kv_type, n_ubatch=plan.n_ubatch)
     return None
+
+
+MTP_MOE_BATCH_BUFFER = 420 * MiB
 
 
 def parallel_slots(extra):
@@ -151,6 +159,10 @@ def main(argv=None):
     reserve = a.vram_reserve * MiB
     if mtp:   # the MTP layer is loaded on the GPU on top of the plan
         reserve += int(p.total_bytes * p.n_nextn / max(1, p.n_layers + p.n_nextn))
+        if p.is_moe:
+            # the MTP context has its own compute buffer, sized by the batch: at the MoE
+            # batch (2048) it needs 416 MiB (Qwen3.6, measured: start failed with OOM)
+            reserve += MTP_MOE_BATCH_BUFFER
         slots = parallel_slots(extra)
         if slots > 1:
             # measured 2026-12-01 (Qwen3.6 MTP, -np 2): the MTP draft pass ran out of GPU

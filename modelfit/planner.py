@@ -24,6 +24,13 @@ MiB, GiB = 1024 ** 2, 1024 ** 3
 
 KV_BYTES = {"f16": 2.0, "q8_0": 34 / 32, "q4_0": 18 / 32}
 N_UBATCH = 512
+# MoE with experts in RAM: llama.cpp brings the experts to the GPU (or in from disk) once
+# per physical batch while reading a prompt, so bigger batches mean fewer passes.
+# Measured -ub/-b 2048 vs 512 (1841-token prompt, P16v): Qwen3.6-35B-A3B 312-443 ->
+# 1047-1061 tok/s; Ornith-1.5-122B (2x RAM) 16 -> 50-56 tok/s, disk 140 -> 62-66 GB.
+# Generation speed unchanged. 4096 gained nothing more and used 550 MiB more VRAM.
+MOE_UBATCH = 2048
+MOE_UBATCH_EXTRA = 240 * 2**20   # GPU compute buffer growth: measured +144 / +224 MiB
 # Measured: CUDA context etc. costs ~100-140 MiB beyond llama.cpp's buffers;
 # keep ~150 MiB more as safety margin.
 GPU_RESERVE = 300 * MiB
@@ -305,7 +312,7 @@ def kv_bytes(p, n_ctx, kv_type, layers):
     return int(sum(p.kv_bytes_per_token[i] * kv_cells(p, i, n_ctx) for i in layers) * scale)
 
 
-def compute_buffer(p, n_ctx, cpu_experts=False):
+def compute_buffer(p, n_ctx, cpu_experts=False, n_ubatch=N_UBATCH):
     """GPU scratch buffer; fitted to measurements (flash attention on, -np 1):
     activations scale with n_ff/n_embd, attention masks with n_ctx * n_ubatch."""
     acts = N_UBATCH * 4 * (3 * p.n_ff + 4 * p.n_embd)
@@ -315,6 +322,8 @@ def compute_buffer(p, n_ctx, cpu_experts=False):
         # batches upload CPU-held expert tensors to the GPU one at a time
         # (measured 226 MiB vs 60 MiB on Qwen3-30B-A3B; single-model fit)
         buf += p.max_expert_tensor + 40 * MiB
+        if n_ubatch > N_UBATCH:
+            buf += MOE_UBATCH_EXTRA
     return int(buf)
 
 
@@ -330,6 +339,7 @@ class Plan:
     disk_streaming: bool = False
     est_tok_s: float = 0.0          # at the start of a chat (DEPTH_SHORT tokens)
     est_tok_s_long: float = 0.0     # deep into a chat (DEPTH_LONG tokens)
+    n_ubatch: int = N_UBATCH        # llama.cpp -ub/-b (bigger with experts in RAM)
     breakdown: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
 
@@ -341,6 +351,8 @@ class Plan:
             a += ["-ctk", self.kv_type, "-ctv", self.kv_type]
         if self.n_cpu_moe:
             a += ["--n-cpu-moe", str(self.n_cpu_moe)]
+        if self.n_ubatch != N_UBATCH:
+            a += ["-ub", str(self.n_ubatch), "-b", str(self.n_ubatch)]
         return a
 
     def llama_args(self, model_path, threads):
@@ -352,8 +364,11 @@ DEPTH_SHORT, DEPTH_LONG = 256, 4096
 
 
 def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
-             disk_bw=None, token_overhead=None, depth=DEPTH_SHORT):
-    """Memory use and speed estimate of one concrete llama.cpp configuration."""
+             disk_bw=None, token_overhead=None, depth=DEPTH_SHORT, n_ubatch=None):
+    """Memory use and speed estimate of one concrete llama.cpp configuration.
+    n_ubatch None: MOE_UBATCH when experts stay in RAM, else llama.cpp's 512."""
+    if n_ubatch is None:
+        n_ubatch = MOE_UBATCH if (p.is_moe and n_cpu_moe > 0) else N_UBATCH
     gpu_bw = gpu_bw or CAL["gpu_bw"]
     cpu_bw = cpu_bw or CAL["cpu_bw"]
     disk_bw = disk_bw or CAL["disk_bw"]
@@ -383,7 +398,7 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
     b = {
         "gpu_weights": gpu_w,
         "gpu_kv": kv_bytes(p, n_ctx, kv_type, gpu_layers),
-        "gpu_compute": compute_buffer(p, n_ctx, k > 0 and p.is_moe) if has_gpu else 0,
+        "gpu_compute": compute_buffer(p, n_ctx, k > 0 and p.is_moe, n_ubatch) if has_gpu else 0,
         "cpu_weights": cpu_w,
         "cpu_kv": kv_bytes(p, n_ctx, kv_type, cpu_layers),
     }
@@ -455,7 +470,7 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
         b["moe_miss"] = MOE_MISS_SLOPE * (ram_total - ram_free) / max(1, ram_total)
     b["read_gpu"], b["read_cpu"] = int(g_read), int(c_read)
     return Plan(strategy, n_ctx, kv_type, ngl, k, gpu_total, ram_total,
-                streaming, speed, speed_long, b)
+                streaming, speed, speed_long, n_ubatch, b)
 
 
 def breakdown(p, plan, hw=None):

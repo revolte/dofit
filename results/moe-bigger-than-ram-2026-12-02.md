@@ -44,3 +44,35 @@ The cold benchmark read 447 GB from disk in 503 s: each prompt touches nearly ev
 - Still 15-30% optimistic once warm (8.3 predicted vs 6.3-7.2).
 - Prompt-reading speed for streamed MoE is not modelled.
 - One big model on one machine; miss slope from three points on two models.
+
+# Prompt reading: bigger batches (same day)
+
+1841-token prompt, Ornith-1.5-122B (2x RAM), plan -ngl 50 --n-cpu-moe 47:
+
+| setting | prompt tok/s | disk read per prompt | GPU MiB |
+|---|---|---|---|
+| default (-ub 512) | 16 | 140 GB | 7097 |
+| -ub 2048 -b 2048 | **50-56** | 62-66 GB | 7241 |
+| -ub 4096 -b 4096 | 49-56 | 64-67 GB | 7793 |
+| --no-op-offload | 21 | 121-130 GB | 6421 |
+| -ub 2048 --no-op-offload | 50-53 | 51-62 GB | 6823 |
+
+Each 512-token batch brought nearly every expert in from disk (and over PCIe) again.
+Qwen3.6-35B-A3B (fits in RAM, 28 layers of experts in RAM): 312-443 -> 1047-1061 tok/s.
+Generation speed unchanged; after a long prompt, Ornith generates ~3 tok/s (the prompt
+evicted the hot experts) with any setting.
+
+GPU compute buffer (llama.cpp -lv 4): Qwen3.6 320 -> 544 MiB, Ornith 810 -> 954 MiB.
+The planner's formula is exact for Qwen3.6 at 512 but 234 MiB low for Ornith (576 vs 810);
+no tensor-size combination explains it yet. MTP adds its own compute buffer, sized by the
+batch: 416 MiB (Qwen3.6) / 488 MiB (Ornith) at 2048 -> MTP starts failed with OOM.
+
+Changes: MoE plans with experts in RAM use -ub/-b 2048 (+240 MiB GPU budget); `run`
+reserves 420 MiB for the MTP batch buffer of MoE models; on OOM, `run` first goes back to
+512-token batches, then moves layers.
+
+Translation (4 brochure pages, no memory, EN->FR): Qwen3.6 36 s with either batch size
+(requests are short and the prompt prefix is cached: generation-bound). Ornith-122B
+(MTP off; its MTP layer is 2.4 GB of Q8 experts) 358 s. Quality about even: Ornith better
+on terms (perte au feu (PAF), sentence case), but lost "ease of use" twice and wrote
+"au lieu de heures". Qwen3.6 stays the translation model.

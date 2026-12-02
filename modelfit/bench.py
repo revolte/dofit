@@ -137,6 +137,8 @@ def run(model_path, plan, server, threads, port=8099, n_predict=128, extra=(),
         args += ["-ctk", plan.kv_type, "-ctv", plan.kv_type]
     if plan.n_cpu_moe:
         args += ["--n-cpu-moe", str(plan.n_cpu_moe)]
+    if plan.n_ubatch != planner.N_UBATCH:
+        args += ["-ub", str(plan.n_ubatch), "-b", str(plan.n_ubatch)]
     args += list(extra)
     if _supports(server, "--fit"):
         args += ["--fit", "off"]  # measure *our* plan, not llama.cpp's auto-fit
