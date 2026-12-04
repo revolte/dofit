@@ -1,0 +1,39 @@
+{
+ "label": "dB1",
+ "num_ctx": null,
+ "first_request_s": 4.4,
+ "short1": {
+  "wall_s": 10.2,
+  "prompt_n": 45,
+  "prompt_tok_s": 69.9,
+  "gen_n": 300,
+  "gen_tok_s": 31.6,
+  "load_s": 0.0
+ },
+ "long1": {
+  "wall_s": 11.9,
+  "prompt_n": 5334,
+  "prompt_tok_s": 1006.6,
+  "gen_n": 200,
+  "gen_tok_s": 30.6,
+  "load_s": 0.0
+ },
+ "short2": {
+  "wall_s": 9.9,
+  "prompt_n": 47,
+  "prompt_tok_s": 79.7,
+  "gen_n": 300,
+  "gen_tok_s": 32.3,
+  "load_s": 0.0
+ },
+ "long2": {
+  "wall_s": 12.3,
+  "prompt_n": 5336,
+  "prompt_tok_s": 993.0,
+  "gen_n": 200,
+  "gen_tok_s": 29.1,
+  "load_s": 0.0
+ },
+ "vram_mib": 6867,
+ "ollama_ps": "NAME                ID              SIZE      PROCESSOR         CONTEXT    RUNNER      UNTIL              \nqwen36-iq4:dofit    a888896c6ab9    7.4 GB    5%/95% CPU/GPU    32768      llamacpp    4 minutes from now"
+}

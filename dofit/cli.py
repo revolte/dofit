@@ -2,7 +2,7 @@
 
 Usage:
   dofit plan  <model.gguf | ollama-name> [--ctx N] [--ram GB --vram GB]
-  dofit ollama            # plan every locally installed Ollama model
+  dofit ollama            # plan Ollama's models (--apply MODEL: tuned copy)
   dofit hw                # show detected hardware
   dofit probe             # measure this machine's speed (~70 s)
   dofit run <model>       # plan + launch llama-server in one command
@@ -25,8 +25,12 @@ OLLAMA_DIRS = [os.path.expanduser("~/.ollama/models"), "/usr/share/ollama/.ollam
 
 def ollama_models():
     """Yield (name, gguf_blob_path) for installed Ollama models."""
-    for root in filter(None, OLLAMA_DIRS):
-        mdir = os.path.join(root, "manifests")
+    # Ollama 0.40 keeps manifests in manifests-v2/<host>/<ns>/<model>/<tag> (links into
+    # blobs/); older versions in manifests/<host>/<ns>/<model>/<tag>. Same JSON in both.
+    mdirs = [os.path.join(root, d) for root in filter(None, OLLAMA_DIRS)
+             for d in ("manifests-v2", "manifests")]
+    for mdir in mdirs:
+        root = os.path.dirname(mdir)
         if not os.path.isdir(mdir):
             continue
         for dirpath, _, files in os.walk(mdir):
@@ -117,9 +121,9 @@ def show_plan(path, hw, ctx, kv, label=None):
     print(f"  run      : {best.llama_args(path, hw.cpu_threads)}")
 
 
-SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan"}
+SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama"}
 HELP = {"plan": "show the best way to run one model on this (or another) machine",
-        "ollama": "plan every installed Ollama model",
+        "ollama": "plan Ollama's models; --apply MODEL gives Ollama a tuned copy",
         "hw": "show detected hardware",
         "run": "plan and start a model with llama-server (local file, Ollama, or hf:repo:quant)",
         "recommend": "rank Hugging Face models that fit this machine",
@@ -178,10 +182,9 @@ def main(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"dofit {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
-    for name in ("plan", "ollama"):
+    for name in ("plan",):
         sp = sub.add_parser(name, help=HELP[name])
-        if name == "plan":
-            sp.add_argument("model")
+        sp.add_argument("model")
         sp.add_argument("--ctx", type=int, default=None, help="desired context length")
         sp.add_argument("--kv", choices=list(planner.KV_BYTES), default=None)
         sp.add_argument("--ram", type=float, help="plan for a machine with this RAM (GB)")
@@ -205,11 +208,7 @@ def main(argv=None):
     print(f"Speed calibration: {planner.CAL['source']}"
           + ("" if planner.CAL["source"].startswith("probe") or a.ram
              else "  (run `dofit probe` for this machine)"))
-    if a.cmd == "plan":
-        show_plan(resolve(a.model), hw, a.ctx, a.kv)
-    else:
-        for name, blob in sorted(set(ollama_models())):
-            show_plan(blob, hw, a.ctx, a.kv, label=name)
+    show_plan(resolve(a.model), hw, a.ctx, a.kv)
     return 0
 
 
