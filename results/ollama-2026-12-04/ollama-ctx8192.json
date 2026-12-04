@@ -1,0 +1,39 @@
+{
+ "label": "ollama-ctx8192",
+ "num_ctx": 8192,
+ "first_request_s": 6.0,
+ "short1": {
+  "wall_s": 10.3,
+  "prompt_n": 45,
+  "prompt_tok_s": 71.8,
+  "gen_n": 300,
+  "gen_tok_s": 31.0,
+  "load_s": 0.0
+ },
+ "long1": {
+  "wall_s": 25.5,
+  "prompt_n": 5218,
+  "prompt_tok_s": 284.1,
+  "gen_n": 200,
+  "gen_tok_s": 28.2,
+  "load_s": 0.0
+ },
+ "short2": {
+  "wall_s": 11.3,
+  "prompt_n": 46,
+  "prompt_tok_s": 79.3,
+  "gen_n": 300,
+  "gen_tok_s": 28.1,
+  "load_s": 0.0
+ },
+ "long2": {
+  "wall_s": 24.3,
+  "prompt_n": 5219,
+  "prompt_tok_s": 292.3,
+  "gen_n": 200,
+  "gen_tok_s": 31.3,
+  "load_s": 0.0
+ },
+ "vram_mib": 6799,
+ "ollama_ps": "NAME                 ID              SIZE      PROCESSOR         CONTEXT    RUNNER      UNTIL              \nqwen36-iq4:latest    55f428c2c0db    7.1 GB    2%/98% CPU/GPU    8192       llamacpp    4 minutes from now"
+}

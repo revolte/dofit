@@ -1,0 +1,29 @@
+{
+ "label": "ollama-default",
+ "num_ctx": null,
+ "first_request_s": 0.2,
+ "short1": {
+  "wall_s": 9.8,
+  "prompt_n": 46,
+  "prompt_tok_s": 82.0,
+  "gen_n": 300,
+  "gen_tok_s": 32.6,
+  "load_s": 0.0
+ },
+ "long1": {
+  "error": "HTTP 400: {\"error\":\"request (5219 tokens) exceeds the available context size (4096 tokens), try increasing it\"}"
+ },
+ "short2": {
+  "wall_s": 10.0,
+  "prompt_n": 45,
+  "prompt_tok_s": 82.2,
+  "gen_n": 300,
+  "gen_tok_s": 31.6,
+  "load_s": 0.0
+ },
+ "long2": {
+  "error": "HTTP 400: {\"error\":\"request (5218 tokens) exceeds the available context size (4096 tokens), try increasing it\"}"
+ },
+ "vram_mib": 6847,
+ "ollama_ps": "NAME                 ID              SIZE      PROCESSOR         CONTEXT    RUNNER      UNTIL              \nqwen36-iq4:latest    55f428c2c0db    7.2 GB    2%/98% CPU/GPU    4096       llamacpp    4 minutes from now"
+}

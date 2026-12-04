@@ -1,0 +1,39 @@
+{
+ "label": "oB2",
+ "num_ctx": 8192,
+ "first_request_s": 0.2,
+ "short1": {
+  "wall_s": 11.4,
+  "prompt_n": 45,
+  "prompt_tok_s": 79.6,
+  "gen_n": 300,
+  "gen_tok_s": 27.8,
+  "load_s": 0.0
+ },
+ "long1": {
+  "wall_s": 15.1,
+  "prompt_n": 5218,
+  "prompt_tok_s": 684.4,
+  "gen_n": 200,
+  "gen_tok_s": 26.8,
+  "load_s": 0.0
+ },
+ "short2": {
+  "wall_s": 10.4,
+  "prompt_n": 45,
+  "prompt_tok_s": 79.5,
+  "gen_n": 300,
+  "gen_tok_s": 30.5,
+  "load_s": 0.0
+ },
+ "long2": {
+  "wall_s": 14.7,
+  "prompt_n": 5218,
+  "prompt_tok_s": 688.1,
+  "gen_n": 200,
+  "gen_tok_s": 28.2,
+  "load_s": 0.0
+ },
+ "vram_mib": 6905,
+ "ollama_ps": "NAME                 ID              SIZE      PROCESSOR         CONTEXT    RUNNER      UNTIL              \nqwen36-iq4:latest    55f428c2c0db    7.3 GB    3%/97% CPU/GPU    8192       llamacpp    4 minutes from now"
+}

@@ -1,0 +1,39 @@
+{
+ "label": "ollama-env-ub2048-mtp",
+ "num_ctx": 8192,
+ "first_request_s": 6.6,
+ "short1": {
+  "wall_s": 19.9,
+  "prompt_n": 45,
+  "prompt_tok_s": 3.7,
+  "gen_n": 300,
+  "gen_tok_s": 37.9,
+  "load_s": 0.0
+ },
+ "long1": {
+  "wall_s": 25.5,
+  "prompt_n": 5218,
+  "prompt_tok_s": 269.4,
+  "gen_n": 200,
+  "gen_tok_s": 32.8,
+  "load_s": 0.0
+ },
+ "short2": {
+  "wall_s": 8.7,
+  "prompt_n": 45,
+  "prompt_tok_s": 67.5,
+  "gen_n": 300,
+  "gen_tok_s": 37.7,
+  "load_s": 0.0
+ },
+ "long2": {
+  "wall_s": 25.1,
+  "prompt_n": 5218,
+  "prompt_tok_s": 266.7,
+  "gen_n": 200,
+  "gen_tok_s": 36.3,
+  "load_s": 0.0
+ },
+ "vram_mib": 6973,
+ "ollama_ps": "NAME                 ID              SIZE      PROCESSOR         CONTEXT    RUNNER      UNTIL              \nqwen36-iq4:latest    55f428c2c0db    6.9 GB    2%/98% CPU/GPU    8192       llamacpp    4 minutes from now"
+}
