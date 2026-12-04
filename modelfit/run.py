@@ -53,6 +53,24 @@ def back_off(p, hw, plan):
 MTP_MOE_BATCH_BUFFER = 420 * MiB
 
 
+def launch_plan(p, hw, n_ctx, kv_type, mtp, vram_reserve, slots=1):
+    """The plan `run` launches (and `jan` writes): make_plan with GPU memory set aside
+    for what the plan itself does not count (the MTP layer and its buffers)."""
+    reserve = vram_reserve
+    if mtp:   # the MTP layer is loaded on the GPU on top of the plan
+        reserve += int(p.total_bytes * p.n_nextn / max(1, p.n_layers + p.n_nextn))
+        if p.is_moe:
+            # the MTP context has its own compute buffer, sized by the batch: at the MoE
+            # batch (2048) it needs 416 MiB (Qwen3.6, measured: start failed with OOM)
+            reserve += MTP_MOE_BATCH_BUFFER
+        if slots > 1:
+            # measured 2026-12-01 (Qwen3.6 MTP, -np 2): the MTP draft pass ran out of GPU
+            # memory mid-request with the default reserve; +1.2 GB per extra slot was stable.
+            reserve += (slots - 1) * 1200 * MiB
+    plan, _ = planner.make_plan(p, hw, n_ctx=n_ctx, kv_type=kv_type, vram_reserve=reserve)
+    return plan
+
+
 def parallel_slots(extra):
     """Number of server slots requested through extra flags (-np N / --parallel N)."""
     for flag in ("-np", "--parallel"):
@@ -156,19 +174,7 @@ def main(argv=None):
         p = planner.profile(read_gguf(path))
     kind, server = found[0]
     mtp = a.mtp == "on" or (a.mtp == "auto" and p.n_nextn > 0 and engines.supports_mtp(server))
-    reserve = a.vram_reserve * MiB
-    if mtp:   # the MTP layer is loaded on the GPU on top of the plan
-        reserve += int(p.total_bytes * p.n_nextn / max(1, p.n_layers + p.n_nextn))
-        if p.is_moe:
-            # the MTP context has its own compute buffer, sized by the batch: at the MoE
-            # batch (2048) it needs 416 MiB (Qwen3.6, measured: start failed with OOM)
-            reserve += MTP_MOE_BATCH_BUFFER
-        slots = parallel_slots(extra)
-        if slots > 1:
-            # measured 2026-12-01 (Qwen3.6 MTP, -np 2): the MTP draft pass ran out of GPU
-            # memory mid-request with the default reserve; +1.2 GB per extra slot was stable.
-            reserve += (slots - 1) * 1200 * MiB
-    plan, _ = planner.make_plan(p, hw, n_ctx=a.ctx, kv_type=a.kv, vram_reserve=reserve)
+    plan = launch_plan(p, hw, a.ctx, a.kv, mtp, a.vram_reserve * MiB, parallel_slots(extra))
 
     print(f"modelfit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     free = f"RAM {gb(hw.ram_available)} free"

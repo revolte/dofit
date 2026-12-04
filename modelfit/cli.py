@@ -8,6 +8,7 @@ Usage:
   modelfit run <model>       # plan + launch llama-server in one command
   modelfit recommend         # which Hugging Face models fit this machine
   modelfit bench <model>     # predicted vs measured, for developers
+  modelfit jan               # use modelfit's plan in the Jan app
 """
 import argparse
 import json
@@ -116,14 +117,15 @@ def show_plan(path, hw, ctx, kv, label=None):
     print(f"  run      : {best.llama_args(path, hw.cpu_threads)}")
 
 
-SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench"}
+SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan"}
 HELP = {"plan": "show the best way to run one model on this (or another) machine",
         "ollama": "plan every installed Ollama model",
         "hw": "show detected hardware",
         "run": "plan and start a model with llama-server (local file, Ollama, or hf:repo:quant)",
         "recommend": "rank Hugging Face models that fit this machine",
         "probe": "measure this machine's speed once (~70 s) for better estimates",
-        "bench": "measure a plan against llama-server (for developers)"}
+        "bench": "measure a plan against llama-server (for developers)",
+        "jan": "write modelfit's plan into the Jan app's model settings (jan.ai)"}
 
 
 def _safe_console():
