@@ -77,6 +77,7 @@ small machines: modelfit keeps the always-used parts on the GPU and the rarely-u
 | `modelfit ollama` | Plans every model installed in Ollama. |
 | `modelfit probe` | Measures this machine's real speeds once (~70 s, needs a small local model) and saves them; estimates for this machine then use your numbers instead of defaults. |
 | `modelfit hw` | Shows the detected RAM, GPU and CPU. |
+| `modelfit jan [--apply MODEL \| --all] [--add FILE.gguf] [--undo MODEL]` | Uses modelfit's plan in the [Jan](https://jan.ai) chat app. Jan's defaults put every layer on the GPU, so a model bigger than the GPU fails to load; this writes GPU layers, MoE experts in RAM, batch size, KV type and MTP into Jan's per-model settings (a backup is kept). `--add` gives Jan a GGUF already on disk without copying it. Restart Jan afterwards, and run it again if you change a model's context size in Jan. Measured: Qwen3.6-35B-A3B on an 8 GB GPU, Jan's defaults fail, with this it answers at ~25-32 tok/s. |
 | `modelfit bench MODEL` | Runs a plan for real and compares predicted with measured memory and speed (for developers). |
 
 **Planning for someone else's computer:** `plan` and `recommend` accept
