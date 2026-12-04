@@ -1,3 +1,5 @@
+Posted 2026-12-04: https://github.com/janhq/jan/issues/9762
+
 Title: idea: better llama.cpp defaults for models bigger than VRAM (fit as fallback, larger ubatch for MoE, MTP auto)
 
 **Version:** Jan 0.8.8 (AppImage, bundled engine b11669, CUDA 13.2), Linux
