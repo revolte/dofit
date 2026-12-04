@@ -1,0 +1,42 @@
+{
+ "label": "order-last28-ub512",
+ "first_request_s": 0.4,
+ "short1": {
+  "wall_s": 11.1,
+  "prompt_n": 42,
+  "prompt_tok_s": 56.4,
+  "gen_n": 300,
+  "gen_tok_s": 29.0,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "long1": {
+  "wall_s": 23.5,
+  "prompt_n": 4870,
+  "prompt_tok_s": 295.2,
+  "gen_n": 200,
+  "gen_tok_s": 28.3,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "short2": {
+  "wall_s": 10.8,
+  "prompt_n": 42,
+  "prompt_tok_s": 80.0,
+  "gen_n": 300,
+  "gen_tok_s": 29.3,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "long2": {
+  "wall_s": 23.4,
+  "prompt_n": 4870,
+  "prompt_tok_s": 299.4,
+  "gen_n": 200,
+  "gen_tok_s": 27.9,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "vram_mib": 6943,
+ "server_rss_gib": 18.1
+}

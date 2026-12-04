@@ -1,0 +1,42 @@
+{
+ "label": "modelfit-run-nomtp",
+ "first_request_s": 1.0,
+ "short1": {
+  "wall_s": 34.5,
+  "prompt_n": 41,
+  "prompt_tok_s": 40.9,
+  "gen_n": 300,
+  "gen_tok_s": 8.9,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "long1": {
+  "wall_s": 29.3,
+  "prompt_n": 4869,
+  "prompt_tok_s": 813.6,
+  "gen_n": 200,
+  "gen_tok_s": 8.6,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "short2": {
+  "wall_s": 34.7,
+  "prompt_n": 42,
+  "prompt_tok_s": 43.3,
+  "gen_n": 300,
+  "gen_tok_s": 8.9,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "long2": {
+  "wall_s": 28.9,
+  "prompt_n": 4870,
+  "prompt_tok_s": 827.3,
+  "gen_n": 200,
+  "gen_tok_s": 8.7,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "vram_mib": 7509,
+ "server_rss_gib": 13.2
+}

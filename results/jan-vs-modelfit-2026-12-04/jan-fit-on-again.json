@@ -1,0 +1,42 @@
+{
+ "label": "jan-fit-on-again",
+ "first_request_s": 4.9,
+ "short1": {
+  "wall_s": 10.6,
+  "prompt_n": 42,
+  "prompt_tok_s": 53.4,
+  "gen_n": 300,
+  "gen_tok_s": 30.7,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "long1": {
+  "wall_s": 22.7,
+  "prompt_n": 4870,
+  "prompt_tok_s": 302.7,
+  "gen_n": 200,
+  "gen_tok_s": 30.3,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "short2": {
+  "wall_s": 10.4,
+  "prompt_n": 42,
+  "prompt_tok_s": 70.0,
+  "gen_n": 300,
+  "gen_tok_s": 31.0,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "long2": {
+  "wall_s": 22.8,
+  "prompt_n": 4870,
+  "prompt_tok_s": 301.2,
+  "gen_n": 200,
+  "gen_tok_s": 30.2,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "vram_mib": 6597,
+ "server_rss_gib": 18.2
+}

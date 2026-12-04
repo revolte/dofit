@@ -1,0 +1,42 @@
+{
+ "label": "modelfit-run",
+ "first_request_s": 1.4,
+ "short1": {
+  "wall_s": 19.6,
+  "prompt_n": 42,
+  "prompt_tok_s": 40.1,
+  "gen_n": 300,
+  "gen_tok_s": 16.1,
+  "draft_acc": 201,
+  "draft_n": 292
+ },
+ "long1": {
+  "wall_s": 18.7,
+  "prompt_n": 4870,
+  "prompt_tok_s": 785.9,
+  "gen_n": 200,
+  "gen_tok_s": 16.0,
+  "draft_acc": 132,
+  "draft_n": 200
+ },
+ "short2": {
+  "wall_s": 22.5,
+  "prompt_n": 42,
+  "prompt_tok_s": 41.5,
+  "gen_n": 300,
+  "gen_tok_s": 14.0,
+  "draft_acc": 189,
+  "draft_n": 327
+ },
+ "long2": {
+  "wall_s": 19.7,
+  "prompt_n": 4870,
+  "prompt_tok_s": 766.6,
+  "gen_n": 200,
+  "gen_tok_s": 15.0,
+  "draft_acc": 131,
+  "draft_n": 203
+ },
+ "vram_mib": 7697,
+ "server_rss_gib": 14.3
+}

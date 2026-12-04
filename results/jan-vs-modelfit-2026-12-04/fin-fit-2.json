@@ -1,0 +1,42 @@
+{
+ "label": "fin-fit-2",
+ "first_request_s": 0.4,
+ "short1": {
+  "wall_s": 11.3,
+  "prompt_n": 42,
+  "prompt_tok_s": 76.7,
+  "gen_n": 300,
+  "gen_tok_s": 27.9,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "long1": {
+  "wall_s": 14.4,
+  "prompt_n": 4870,
+  "prompt_tok_s": 672.4,
+  "gen_n": 200,
+  "gen_tok_s": 27.9,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "short2": {
+  "wall_s": 11.1,
+  "prompt_n": 42,
+  "prompt_tok_s": 78.6,
+  "gen_n": 300,
+  "gen_tok_s": 28.5,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "long2": {
+  "wall_s": 14.5,
+  "prompt_n": 4870,
+  "prompt_tok_s": 663.4,
+  "gen_n": 200,
+  "gen_tok_s": 27.9,
+  "draft_acc": null,
+  "draft_n": null
+ },
+ "vram_mib": 6905,
+ "server_rss_gib": 18.2
+}

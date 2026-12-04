@@ -1,0 +1,42 @@
+{
+ "label": "fit-ub2048-mtp",
+ "first_request_s": 0.6,
+ "short1": {
+  "wall_s": 9.9,
+  "prompt_n": 43,
+  "prompt_tok_s": 46.9,
+  "gen_n": 300,
+  "gen_tok_s": 33.4,
+  "draft_acc": 196,
+  "draft_n": 307
+ },
+ "long1": {
+  "wall_s": 13.7,
+  "prompt_n": 4871,
+  "prompt_tok_s": 634.8,
+  "gen_n": 200,
+  "gen_tok_s": 33.3,
+  "draft_acc": 132,
+  "draft_n": 200
+ },
+ "short2": {
+  "wall_s": 9.5,
+  "prompt_n": 42,
+  "prompt_tok_s": 62.9,
+  "gen_n": 300,
+  "gen_tok_s": 34.1,
+  "draft_acc": 199,
+  "draft_n": 298
+ },
+ "long2": {
+  "wall_s": 14.0,
+  "prompt_n": 4870,
+  "prompt_tok_s": 602.3,
+  "gen_n": 200,
+  "gen_tok_s": 33.8,
+  "draft_acc": 133,
+  "draft_n": 198
+ },
+ "vram_mib": 6769,
+ "server_rss_gib": 18.9
+}
