@@ -9,6 +9,7 @@ Usage:
   dofit recommend         # which Hugging Face models fit this machine
   dofit bench <model>     # predicted vs measured, for developers
   dofit jan               # use dofit's plan in the Jan app
+  dofit lmstudio          # use dofit's plan in LM Studio
 """
 import argparse
 import json
@@ -121,7 +122,8 @@ def show_plan(path, hw, ctx, kv, label=None):
     print(f"  run      : {best.llama_args(path, hw.cpu_threads)}")
 
 
-SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama"}
+SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama",
+            "lmstudio": "lmstudio"}
 HELP = {"plan": "show the best way to run one model on this (or another) machine",
         "ollama": "plan Ollama's models; --apply MODEL gives Ollama a tuned copy",
         "hw": "show detected hardware",
@@ -129,7 +131,8 @@ HELP = {"plan": "show the best way to run one model on this (or another) machine
         "recommend": "rank Hugging Face models that fit this machine",
         "probe": "measure this machine's speed once (~70 s) for better estimates",
         "bench": "measure a plan against llama-server (for developers)",
-        "jan": "write dofit's plan into the Jan app's model settings (jan.ai)"}
+        "jan": "write dofit's plan into the Jan app's model settings (jan.ai)",
+        "lmstudio": "write dofit's plan into LM Studio's model load settings (lmstudio.ai)"}
 
 
 def migrate_old_dirs():
