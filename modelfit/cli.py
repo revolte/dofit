@@ -116,16 +116,14 @@ def show_plan(path, hw, ctx, kv, label=None):
     print(f"  run      : {best.llama_args(path, hw.cpu_threads)}")
 
 
-SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "translate": "translate", "memory": "termbase"}
+SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench"}
 HELP = {"plan": "show the best way to run one model on this (or another) machine",
         "ollama": "plan every installed Ollama model",
         "hw": "show detected hardware",
         "run": "plan and start a model with llama-server (local file, Ollama, or hf:repo:quant)",
         "recommend": "rank Hugging Face models that fit this machine",
         "probe": "measure this machine's speed once (~70 s) for better estimates",
-        "bench": "measure a plan against llama-server (for developers)",
-        "translate": "translate a PDF with a local model, keeping its layout (needs pymupdf)",
-        "memory": "show, export and correct the translation memory"}
+        "bench": "measure a plan against llama-server (for developers)"}
 
 
 def _safe_console():

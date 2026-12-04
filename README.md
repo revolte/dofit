@@ -34,12 +34,10 @@ it from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)
 your package manager (`brew install llama.cpp` on macOS, `winget install llama.cpp`
 on Windows), or build it yourself. modelfit finds it on your `PATH`, in `~/llama.cpp`
 (a release zip unpacked there), or you can set
-`MODELFIT_LLAMA_SERVER=/path/to/llama-server`. Planning and recommending work without it,
-and so does `translate --provider gemini|openrouter` (online, with a free key).
+`MODELFIT_LLAMA_SERVER=/path/to/llama-server`. Planning and recommending work without it.
 
-On Windows, use PowerShell; set a key with `setx GEMINI_API_KEY <key>` and open a new
-window. `bench --cold` cannot drop a model from the file cache on macOS or Windows
-(it says so and measures a warm start).
+On Windows, use PowerShell. `bench --cold` cannot drop a model from the file cache on
+macOS or Windows (it says so and measures a warm start).
 
 ## Quick start
 
@@ -79,42 +77,17 @@ small machines: modelfit keeps the always-used parts on the GPU and the rarely-u
 | `modelfit ollama` | Plans every model installed in Ollama. |
 | `modelfit probe` | Measures this machine's real speeds once (~70 s, needs a small local model) and saves them; estimates for this machine then use your numbers instead of defaults. |
 | `modelfit hw` | Shows the detected RAM, GPU and CPU. |
-| `modelfit translate FILE.pdf --to English` | Translates a PDF with the running local model and keeps its layout: each paragraph is replaced in place with the same size, colour, weight, alignment and bullet indent; images and graphics stay untouched. Uses the PDF's own font when it has every character, otherwise the same free font from Fontsource (only the font name is sent) or the closest system font. Needs `pip install pymupdf` and a server from `modelfit run` (or `--server http://127.0.0.1:11434 --model NAME` for Ollama). Translations are cached in `OUT.pdf.cache.json`, so an interrupted run resumes. Scanned PDFs (no text layer) are left as they are. |
-| `modelfit memory stats\|export\|import` | Shows the shared translation memory, exports it to a CSV file to review in a spreadsheet, and imports your corrections (they become *checked* entries the model never overwrites). |
 | `modelfit bench MODEL` | Runs a plan for real and compares predicted with measured memory and speed (for developers). |
 
 **Planning for someone else's computer:** `plan` and `recommend` accept
 `--ram GB --vram GB`. For example, `modelfit recommend --ram 8` answers "what can
 an 8 GB laptop without a GPU run?".
 
-## Glossary and translation memory (translate)
+## Translating PDFs
 
-**Glossary.** A CSV file of terms that must always be translated the same way. For
-`--from English --to French` it is loaded from `~/.config/modelfit/glossary/english-french.csv`
-(more files with `--glossary FILE`):
-
-```
-# source term,target term   (same on both sides = keep as is)
-ashing,calcination
-analytical blank,blanc analytique
-MODEL X200,MODEL X200
-```
-
-Only the terms that occur in a batch are sent to the model, in the request itself (the system
-prompt stays identical, so the server keeps reusing its cache). Each translation is then checked;
-plurals, gender endings, accents and small linking words (*de/des/d'*) are tolerated. A text that
-still misses a term is retried alone and, if needed, listed at the end for you to check.
-
-**Translation memory.** Every translated text is stored in `~/.local/share/modelfit/memory.sqlite`
-and reused by all later documents, without the model. Translating the same 20-page brochure
-again takes 1 s instead of ~4 min. A second brochure reused 12% of its text. To correct wording:
-
-```bash
-modelfit memory export fixes.csv --from English --to French   # open in a spreadsheet, fix 'translation'
-modelfit memory import fixes.csv                              # corrections win from now on
-```
-
-`--refresh` translates again anyway; `--no-memory` neither reads nor writes the memory.
+PDF translation that keeps the layout moved to its own project,
+[pdftranslate](https://github.com/revolte/pdftranslate). It uses the server that
+`modelfit run` starts: `pdftranslate FILE.pdf --to French`.
 
 ## How it works
 
