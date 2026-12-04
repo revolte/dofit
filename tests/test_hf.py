@@ -3,7 +3,7 @@ import dataclasses
 import unittest
 from unittest import mock
 
-from modelfit import hardware, hf, recommend
+from dofit import hardware, hf, recommend
 
 from .helpers import load_profile, test_machine
 

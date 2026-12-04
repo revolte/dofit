@@ -6,7 +6,7 @@ Speed: generation tok/s measured with the machine's probe calibration.
 """
 import unittest
 
-from modelfit import planner
+from dofit import planner
 
 from .helpers import MiB, Calibration, load_measured, load_profile, test_machine
 

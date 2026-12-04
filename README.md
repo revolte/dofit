@@ -1,4 +1,4 @@
-# modelfit
+# Dofit
 
 **Run big AI language models on the computer you already have.**
 
@@ -8,7 +8,7 @@ have to place it right: the right layers on the GPU, the rest in RAM, the right
 cache settings and the right compression level. Getting that right by hand
 means trial, error and out-of-memory crashes.
 
-modelfit does it for you. It reads a model file's header (never the whole
+Dofit does it for you. It reads a model file's header (never the whole
 model), looks at your hardware, and works out how to run the model with
 [llama.cpp](https://github.com/ggml-org/llama.cpp):
 
@@ -23,6 +23,9 @@ GPUs, disk speed) but not yet tested on real machines: reports welcome.
 
 ## Install
 
+Dofit was called *modelfit* until December 2026. The first run moves your saved settings
+(`~/.config/modelfit`, `~/.cache/modelfit`) to the `dofit` folders; `MODELFIT_LLAMA_SERVER` still works.
+
 ```bash
 pip install .            # from this folder (Python 3.9+)
 # or, to keep it isolated:
@@ -32,9 +35,9 @@ pipx install .
 You also need **llama-server** from llama.cpp to actually run models. Install
 it from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases),
 your package manager (`brew install llama.cpp` on macOS, `winget install llama.cpp`
-on Windows), or build it yourself. modelfit finds it on your `PATH`, in `~/llama.cpp`
+on Windows), or build it yourself. Dofit finds it on your `PATH`, in `~/llama.cpp`
 (a release zip unpacked there), or you can set
-`MODELFIT_LLAMA_SERVER=/path/to/llama-server`. Planning and recommending work without it.
+`DOFIT_LLAMA_SERVER=/path/to/llama-server`. Planning and recommending work without it.
 
 On Windows, use PowerShell. `bench --cold` cannot drop a model from the file cache on
 macOS or Windows (it says so and measures a warm start).
@@ -42,10 +45,10 @@ macOS or Windows (it says so and measures a warm start).
 ## Quick start
 
 ```bash
-modelfit recommend                 # which popular models fit this machine, and how fast
-modelfit recommend --search coder  # search Hugging Face
+dofit recommend                 # which popular models fit this machine, and how fast
+dofit recommend --search coder  # search Hugging Face
 
-modelfit run hf:Qwen/Qwen3-8B-GGUF:Q4_K_M   # download (once), plan, start
+dofit run hf:Qwen/Qwen3-8B-GGUF:Q4_K_M   # download (once), plan, start
 # -> open http://localhost:8080 to chat, or use the OpenAI-compatible API at /v1
 ```
 
@@ -64,36 +67,36 @@ Too big for this machine (5): ornith-ai/Ornith-1.5-397B-GGUF (smallest 244 GB), 
 
 `35B/4A` means a *mixture-of-experts* model: 35 billion parameters in total, but
 only about 4 billion are used for each token. These models are the best fit for
-small machines: modelfit keeps the always-used parts on the GPU and the rarely-used
+small machines: dofit keeps the always-used parts on the GPU and the rarely-used
 "experts" in RAM.
 
 ## Commands
 
 | command | what it does |
 |---|---|
-| `modelfit recommend` | Ranks Hugging Face GGUF models for your machine. It reads only headers (a few MB per model, cached) and picks the best-quality compression up to Q6_K that fits and reaches `--min-speed` (default 10 tok/s). Use `--repo user/name-GGUF` to check specific repos. |
-| `modelfit run MODEL` | Plans and starts `llama-server` (llama.cpp by default; `--engine ik` uses [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) if installed). Models with MTP heads get speculative decoding automatically (`--mtp off` to disable). MODEL can be a `.gguf` file, an Ollama model name (e.g. `qwen3:8b`), or `hf:user/repo:QUANT`. Use `--ctx 32768` for a longer context, `--dry-run` to only print the command, and put extra llama-server flags after `--`. |
-| `modelfit plan MODEL` | Prints the plan (memory, speed, maximum context) and the llama-server command. |
-| `modelfit ollama` | Plans every model installed in Ollama. |
-| `modelfit probe` | Measures this machine's real speeds once (~70 s, needs a small local model) and saves them; estimates for this machine then use your numbers instead of defaults. |
-| `modelfit hw` | Shows the detected RAM, GPU and CPU. |
-| `modelfit jan [--apply MODEL \| --all] [--add FILE.gguf] [--undo MODEL]` | Uses modelfit's plan in the [Jan](https://jan.ai) chat app. Jan's defaults put every layer on the GPU, so a model bigger than the GPU fails to load; this writes GPU layers, MoE experts in RAM, batch size, KV type and MTP into Jan's per-model settings (a backup is kept). `--add` gives Jan a GGUF already on disk without copying it. Restart Jan afterwards, and run it again if you change a model's context size in Jan. Measured: Qwen3.6-35B-A3B on an 8 GB GPU, Jan's defaults fail, with this it answers at ~25-32 tok/s. |
-| `modelfit bench MODEL` | Runs a plan for real and compares predicted with measured memory and speed (for developers). |
+| `dofit recommend` | Ranks Hugging Face GGUF models for your machine. It reads only headers (a few MB per model, cached) and picks the best-quality compression up to Q6_K that fits and reaches `--min-speed` (default 10 tok/s). Use `--repo user/name-GGUF` to check specific repos. |
+| `dofit run MODEL` | Plans and starts `llama-server` (llama.cpp by default; `--engine ik` uses [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) if installed). Models with MTP heads get speculative decoding automatically (`--mtp off` to disable). MODEL can be a `.gguf` file, an Ollama model name (e.g. `qwen3:8b`), or `hf:user/repo:QUANT`. Use `--ctx 32768` for a longer context, `--dry-run` to only print the command, and put extra llama-server flags after `--`. |
+| `dofit plan MODEL` | Prints the plan (memory, speed, maximum context) and the llama-server command. |
+| `dofit ollama` | Plans every model installed in Ollama. |
+| `dofit probe` | Measures this machine's real speeds once (~70 s, needs a small local model) and saves them; estimates for this machine then use your numbers instead of defaults. |
+| `dofit hw` | Shows the detected RAM, GPU and CPU. |
+| `dofit jan [--apply MODEL \| --all] [--add FILE.gguf] [--undo MODEL]` | Uses dofit's plan in the [Jan](https://jan.ai) chat app. Jan's defaults put every layer on the GPU, so a model bigger than the GPU fails to load; this writes GPU layers, MoE experts in RAM, batch size, KV type and MTP into Jan's per-model settings (a backup is kept). `--add` gives Jan a GGUF already on disk without copying it. Restart Jan afterwards, and run it again if you change a model's context size in Jan. Measured: Qwen3.6-35B-A3B on an 8 GB GPU, Jan's defaults fail, with this it answers at ~25-32 tok/s. |
+| `dofit bench MODEL` | Runs a plan for real and compares predicted with measured memory and speed (for developers). |
 
 **Planning for someone else's computer:** `plan` and `recommend` accept
-`--ram GB --vram GB`. For example, `modelfit recommend --ram 8` answers "what can
+`--ram GB --vram GB`. For example, `dofit recommend --ram 8` answers "what can
 an 8 GB laptop without a GPU run?".
 
 ## Translating PDFs
 
 PDF translation that keeps the layout moved to its own project,
 [pdftranslate](https://github.com/revolte/pdftranslate). It uses the server that
-`modelfit run` starts: `pdftranslate FILE.pdf --to French`.
+`dofit run` starts: `pdftranslate FILE.pdf --to French`.
 
 ## How it works
 
 1. **Read the header.** A GGUF file starts with its metadata and a table of
-   every tensor. modelfit reads only that part, from disk or with HTTP range
+   every tensor. Dofit reads only that part, from disk or with HTTP range
    requests from Hugging Face, so it gets exact per-layer sizes without
    downloading the model.
 2. **Model llama.cpp's memory use.** Weights per layer, the KV cache (including
@@ -118,13 +121,13 @@ Measured against llama.cpp on one laptop (RTX 4050 6 GB, Core Ultra 7 155H,
 | | accuracy |
 |---|---|
 | Memory (11 configurations: 4B-30B, dense, sliding-window, MoE, contexts up to 128k) | within 1% for weights and KV cache; compute buffers within ~30 MiB |
-| Speed, model fully on the GPU (with `modelfit probe`) | within ±6% |
+| Speed, model fully on the GPU (with `dofit probe`) | within ±6% |
 | Speed, mixture-of-experts with experts in RAM | within ~5% |
 | Speed, model split between GPU and CPU | 11-35% optimistic |
 
 **Known limits:**
 - Speeds have been measured on **one machine so far**. The memory model doesn't
-  depend on the hardware, but speed does: run `modelfit probe` on yours.
+  depend on the hardware, but speed does: run `dofit probe` on yours.
   Measurements from other machines are the most useful contribution right now
   (see below).
 - Estimates for CPU-heavy plans are optimistic, partly because this laptop's
@@ -137,14 +140,14 @@ Measured against llama.cpp on one laptop (RTX 4050 6 GB, Core Ultra 7 155H,
 
 ## Contributing measurements
 
-The best way to make modelfit accurate for everyone is to measure more machines:
+The best way to make dofit accurate for everyone is to measure more machines:
 
 ```bash
-modelfit probe                     # ~70 s, saves your machine's speeds
-modelfit bench qwen3:8b --out my-machine.jsonl
+dofit probe                     # ~70 s, saves your machine's speeds
+dofit bench qwen3:8b --out my-machine.jsonl
 ```
 
-`bench` starts llama-server with modelfit's plan, reads llama.cpp's actual buffer
+`bench` starts llama-server with dofit's plan, reads llama.cpp's actual buffer
 sizes and the generation speed, prints predicted vs measured, and appends a JSON
 record. Sharing that file, together with your CPU, GPU and RAM, helps tune the model.
 

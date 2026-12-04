@@ -1,6 +1,6 @@
 """Measure this machine's real inference speed constants (~30 s) and save them.
 
-  modelfit probe [--model MODEL] [--server PATH]
+  dofit probe [--model MODEL] [--server PATH]
 
 Uses llama-server itself (not a synthetic benchmark) so the numbers include
 everything a real chat pays for: sampling, HTTP, kernel launches.
@@ -195,7 +195,7 @@ def pick_model(hw, explicit=None):
         cands.append((p.total_bytes, blob, p))
     if not cands:
         sys.exit("no local GGUF model found. Pass --model path/to/model.gguf, or download "
-                 "a small one first:\n  modelfit run hf:Qwen/Qwen3-0.6B-GGUF:Q8_0")
+                 "a small one first:\n  dofit run hf:Qwen/Qwen3-0.6B-GGUF:Q8_0")
     # Prefer full-attention models: with sliding-window attention the KV cache
     # barely grows with context, so the depth measurements carry little signal.
     cands.sort(key=lambda c: (any(c[2].is_swa), c[0]))
@@ -207,12 +207,12 @@ def pick_model(hw, explicit=None):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="modelfit probe")
+    ap = argparse.ArgumentParser(prog="dofit probe")
     ap.add_argument("--model", help="GGUF path or Ollama name (default: smallest local)")
     ap.add_argument("--server", help="path to llama-server (default: auto-detect)")
     ap.add_argument("--threads", type=int)
     ap.add_argument("--disk-file", help="a big model file of yours (>= 4 GB) for the random-read "
-                    "test (default: the biggest one modelfit finds)")
+                    "test (default: the biggest one dofit finds)")
     a = ap.parse_args(argv)
     a.server = find_server(a.server)
 
@@ -239,7 +239,7 @@ def main(argv=None):
         if not fits:
             sys.exit("the GPU probe needs a small dense (non-MoE) model that fits entirely on "
                      "the GPU, and none was found. Download one first, e.g.:\n"
-                     "  modelfit run hf:Qwen/Qwen3-0.6B-GGUF:Q8_0")
+                     "  dofit run hf:Qwen/Qwen3-0.6B-GGUF:Q8_0")
         fits.sort(key=lambda c: (c[0] != path, c[1].total_bytes))
         gpu_models = fits[:1] + [c for c in fits[1:]
                                  if c[1].total_bytes > 1.4 * fits[0][1].total_bytes][-1:]
@@ -303,7 +303,7 @@ def main(argv=None):
         print(f"          -> using {cpu_bw/1e9:.1f} GB/s, model-to-model spread "
               f"{spread:.0%}")
 
-    disk_bw, disk_rand_bw = disk_read_bw(os.path.expanduser("~/.cache/modelfit"),
+    disk_bw, disk_rand_bw = disk_read_bw(os.path.expanduser("~/.cache/dofit"),
                                          big_file=random_read_file(
                                              [a.disk_file] if a.disk_file else [path]))
     entry.update(disk_bw=disk_bw, disk_rand_bw=disk_rand_bw)

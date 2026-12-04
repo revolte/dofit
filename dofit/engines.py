@@ -1,4 +1,4 @@
-"""Inference engines modelfit can launch, and their engine-specific flags.
+"""Inference engines dofit can launch, and their engine-specific flags.
 
 Two llama-server flavours are supported:
   - llama.cpp            https://github.com/ggml-org/llama.cpp
@@ -57,9 +57,10 @@ def find_engines(explicit=None):
         p = _executable(explicit)
         return [(kind_of(p), p)] if p else []
     found = []
-    for env, dirs in (("MODELFIT_IK_SERVER", IK_DIRS), ("MODELFIT_LLAMA_SERVER", LLAMA_DIRS)):
-        cands = [os.environ.get(env)] + [os.path.join(d, SERVER_EXE) for d in dirs]
-        if env == "MODELFIT_LLAMA_SERVER":
+    for env, dirs in (("DOFIT_IK_SERVER", IK_DIRS), ("DOFIT_LLAMA_SERVER", LLAMA_DIRS)):
+        old = env.replace("DOFIT_", "MODELFIT_")       # the name before the rename (2026-12)
+        cands = [os.environ.get(env) or os.environ.get(old)] + [os.path.join(d, SERVER_EXE) for d in dirs]
+        if env == "DOFIT_LLAMA_SERVER":
             cands.insert(1, shutil.which("llama-server"))
         for c in cands:
             p = c and _executable(c)
@@ -86,7 +87,7 @@ def engine_args(kind, path, plan, mtp):
             # machine that is the whole model at once and the OOM killer stops it.
             env["GGML_CUDA_NO_PINNED"] = "1"
     elif "--fit" in h:
-        args += ["--fit", "off"]           # modelfit already decided the fit
+        args += ["--fit", "off"]           # dofit already decided the fit
     if mtp:
         args += (["--spec-type", "mtp:n_max=3"] if kind == "ik"
                  else ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"])

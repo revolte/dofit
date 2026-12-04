@@ -219,7 +219,7 @@ def performance_cores():
     CPU is not hybrid or the OS does not say (macOS: physical_cores() already counts
     only the performance cores). On a hybrid CPU, llama.cpp threads on the
     slow cores can hold the fast ones back (measured on an i9-13900H, 6P+8E, CPU only:
-    6 threads 51 tok/s, 14 threads 17 tok/s), so `modelfit probe` tries both counts."""
+    6 threads 51 tok/s, 14 threads 17 tok/s), so `dofit probe` tries both counts."""
     if platform.system() == "Windows":
         try:
             classes = _windows_cores()

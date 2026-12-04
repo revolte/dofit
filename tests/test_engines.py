@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from modelfit import engines
+from dofit import engines
 
 IK_HELP = "  -no-fmoe, --no-fused-moe  disable fused MoE\n  --spec-type SPEC  types: none, draft, mtp\n"
 LLAMA_HELP = "--fit [on|off]  fit\n--spec-type none,draft-simple,draft-mtp,ngram-cache\n"
@@ -38,7 +38,7 @@ class Engines(unittest.TestCase):
 
 class Slots(unittest.TestCase):
     def test_parallel_slots(self):
-        from modelfit.run import parallel_slots
+        from dofit.run import parallel_slots
         self.assertEqual(parallel_slots([]), 1)
         self.assertEqual(parallel_slots(["-np", "2"]), 2)
         self.assertEqual(parallel_slots(["--parallel", "3", "-t", "8"]), 3)

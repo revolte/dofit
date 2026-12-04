@@ -2,7 +2,7 @@
 
 All memory/speed numbers come from one function, `evaluate()`, which mirrors
 llama.cpp's actual placement rules (verified against llama.cpp source and
-measured with `modelfit bench`):
+measured with `dofit bench`):
 
   * -ngl N offloads the *last* N of (n_layer + 1) slots, where slot n_layer is
     the output head. So -ngl 1 puts only the output head on the GPU.
@@ -51,7 +51,7 @@ def disk_rand_bw():
     return CAL.get("disk_rand_bw") or CAL["disk_bw"] * DISK_RAND_SHARE
 CPU_LAYER_OVERHEAD = 0.33e-3  # thread sync per layer computed on CPU
 # Active speed calibration. Defaults = the reference machine above; replaced by
-# load_calibration() with numbers measured by `modelfit probe` on this machine.
+# load_calibration() with numbers measured by `dofit probe` on this machine.
 CAL = {"gpu_bw": DEFAULT_GPU_BW, "cpu_bw": DEFAULT_CPU_BW, "disk_bw": DEFAULT_DISK_BW,
        "disk_rand_bw": None,
        "token_overhead": TOKEN_OVERHEAD, "cpu_spread": 0.35,
@@ -69,11 +69,11 @@ def speed_range(plan):
     cpu_share = b.get("read_cpu", 0) / total if total else 0
     u = GPU_SPREAD + cpu_share * CAL["cpu_spread"] / 2
     return plan.est_tok_s * (1 - u), plan.est_tok_s * (1 + u)
-CAL_PATH = os.path.expanduser("~/.config/modelfit/calibration.json")
+CAL_PATH = os.path.expanduser("~/.config/dofit/calibration.json")
 
 
 def load_calibration(machine_id, hw=None):
-    """Use this machine's probe results if `modelfit probe` has been run. With hw,
+    """Use this machine's probe results if `dofit probe` has been run. With hw,
     also use the thread count the probe found fastest on this machine."""
     try:
         with open(CAL_PATH, encoding="utf-8") as f:

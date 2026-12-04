@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from modelfit import jan
+from dofit import jan
 
 JAN_YML = """model_path: llamacpp/models/m/model.gguf
 name: m

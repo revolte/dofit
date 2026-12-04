@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from modelfit import engines, hardware, pagecache
+from dofit import engines, hardware, pagecache
 
 GiB = 1024 ** 3
 
@@ -65,8 +65,8 @@ class Windows(unittest.TestCase):
                     mock.patch.object(engines.shutil, "which", return_value=None), \
                     mock.patch.dict(os.environ, {}, clear=False), \
                     mock.patch.object(engines, "kind_of", return_value="llama.cpp"):
-                os.environ.pop("MODELFIT_LLAMA_SERVER", None)
-                os.environ.pop("MODELFIT_IK_SERVER", None)
+                os.environ.pop("DOFIT_LLAMA_SERVER", None)
+                os.environ.pop("DOFIT_IK_SERVER", None)
                 self.assertEqual(engines.find_engines(), [("llama.cpp", exe)])
 
 

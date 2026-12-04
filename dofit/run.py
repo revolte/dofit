@@ -1,6 +1,6 @@
 """Plan and launch a model with llama-server in one command.
 
-  modelfit run <model.gguf | ollama-name | hf:repo:QUANT> [--ctx N] [--port 8080] [--dry-run]
+  dofit run <model.gguf | ollama-name | hf:repo:QUANT> [--ctx N] [--port 8080] [--dry-run]
                           [--engine auto|ik|llama.cpp] [--mtp auto|on|off]
                           [-- extra llama-server flags]
 
@@ -25,7 +25,7 @@ from .cli import gb, resolve
 from .gguf_reader import read_gguf
 
 MiB = 1024 ** 2
-LOG_DIR = os.path.expanduser("~/.cache/modelfit")
+LOG_DIR = os.path.expanduser("~/.cache/dofit")
 OOM_MARKERS = ("out of memory", "cudaMalloc failed", "failed to allocate",
                "unable to allocate", "ErrorOutOfDeviceMemory", "failed to load model")
 BIND_MARKERS = ("couldn't bind", "address already in use", "failed to bind")
@@ -126,7 +126,7 @@ def main(argv=None):
     if "--" in argv:
         i = argv.index("--")
         argv, extra = argv[:i], argv[i + 1:]
-    ap = argparse.ArgumentParser(prog="modelfit run",
+    ap = argparse.ArgumentParser(prog="dofit run",
                                  description="Plan and launch a model with llama-server.")
     ap.add_argument("model", help="GGUF path, Ollama model name, or hf:<repo>:<quant>")
     ap.add_argument("--ctx", type=int, help="context length (default 8192)")
@@ -134,7 +134,7 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--host", default="127.0.0.1",
                     help="use 0.0.0.0 to allow other devices on your network")
-    ap.add_argument("--threads", type=int, help="default: the fastest count found by `modelfit probe`, else one per physical core")
+    ap.add_argument("--threads", type=int, help="default: the fastest count found by `dofit probe`, else one per physical core")
     ap.add_argument("--vram-reserve", type=int, default=planner.GPU_RESERVE // MiB,
                     metavar="MB", help="GPU memory to leave free (default %(default)s)")
     ap.add_argument("--retries", type=int, default=4,
@@ -176,7 +176,7 @@ def main(argv=None):
     mtp = a.mtp == "on" or (a.mtp == "auto" and p.n_nextn > 0 and engines.supports_mtp(server))
     plan = launch_plan(p, hw, a.ctx, a.kv, mtp, a.vram_reserve * MiB, parallel_slots(extra))
 
-    print(f"modelfit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
+    print(f"dofit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     free = f"RAM {gb(hw.ram_available)} free"
     if hw.gpus:
         free += f", GPU {gb(hw.vram_free)} free"

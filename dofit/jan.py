@@ -1,15 +1,15 @@
-"""Give Jan (https://jan.ai) modelfit's plan for its llama.cpp models.
+"""Give Jan (https://jan.ai) dofit's plan for its llama.cpp models.
 
-  modelfit jan                          # Jan's models, with the plan for each (changes nothing)
-  modelfit jan --apply MODEL [MODEL..]  # write the plan into those models' settings
-  modelfit jan --apply --all
-  modelfit jan --add FILE.gguf          # add a GGUF already on disk to Jan (no copy), then --apply
-  modelfit jan --undo MODEL             # put back the settings saved before --apply
+  dofit jan                          # Jan's models, with the plan for each (changes nothing)
+  dofit jan --apply MODEL [MODEL..]  # write the plan into those models' settings
+  dofit jan --apply --all
+  dofit jan --add FILE.gguf          # add a GGUF already on disk to Jan (no copy), then --apply
+  dofit jan --undo MODEL             # put back the settings saved before --apply
 
 Jan runs llama.cpp with fixed defaults: auto-fit off, all layers on the GPU, 512-token
 batches, MTP off. A model bigger than the GPU then fails to load (measured 2026-12-04,
 Jan 0.8.8, Qwen3.6-35B-A3B on 8 GB: cudaMalloc out of memory). This writes, per model,
-what `modelfit run` would use: GPU layers, MoE experts kept in RAM, batch size, KV cache
+what `dofit run` would use: GPU layers, MoE experts kept in RAM, batch size, KV cache
 type, context and MTP. Jan reads these from <data>/llamacpp/models/<id>/model.yml.
 Restart Jan afterwards so it rebuilds its engine settings.
 """
@@ -24,11 +24,12 @@ from .cli import gb
 from .gguf_reader import read_gguf
 
 MiB = 1024 ** 2
-BACKUP = "model.yml.before-modelfit"
+BACKUP = "model.yml.before-dofit"
+OLD_BACKUP = "model.yml.before-modelfit"      # written before the rename (2026-12)
 MTP_DRAFT_N_MAX = 3
 # Jan's bundled llama.cpp is older than the one `run` plans for and needs more GPU memory
 # while answering: Qwen3.6-35B-A3B + MTP on 8 GB (2026-12-04, Jan 0.8.8 / b11669) ran out of
-# memory mid-request with modelfit's usual 300 MiB margin (n-cpu-moe 30, peak 7833 of 7857 MiB)
+# memory mid-request with dofit's usual 300 MiB margin (n-cpu-moe 30, peak 7833 of 7857 MiB)
 # and peaked at 7133 MiB with 1024 (n-cpu-moe 32, 31.8 tok/s). 1024 is also llama.cpp's fit margin.
 JAN_GPU_RESERVE_MIB = 1024
 # Keys this writes; --undo restores the file as it was, so nothing else is touched.
@@ -209,7 +210,7 @@ def global_fit_on(data):
 # --------------------------------------------------------------------- main --
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="modelfit jan", description=__doc__.split("\n\n")[0],
+    ap = argparse.ArgumentParser(prog="dofit jan", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__.split("\n\n", 1)[1])
     ap.add_argument("models", nargs="*", help="Jan model ids (as listed)")
@@ -247,7 +248,7 @@ def main(argv=None):
 
     models = [m for m in jan_models(data) if m[3].get("embedding") is not True]
     if not models:
-        print("Jan has no llama.cpp chat models yet. Add one: modelfit jan --add FILE.gguf")
+        print("Jan has no llama.cpp chat models yet. Add one: dofit jan --add FILE.gguf")
         return 0
     known = {m[0] for m in models}
     for name in a.models:
@@ -264,6 +265,8 @@ def main(argv=None):
     if a.undo:
         for mid, yml, _, _ in chosen:
             bak = os.path.join(os.path.dirname(yml), BACKUP)
+            if not os.path.exists(bak):
+                bak = os.path.join(os.path.dirname(yml), OLD_BACKUP)
             if os.path.exists(bak):
                 shutil.copyfile(bak, yml)
                 os.remove(bak)
@@ -307,9 +310,12 @@ def main(argv=None):
               + (" (+ disk)" if plan.disk_streaming else ""))
         jan_now = {k: cfg.get(k) for k in KEYS if k in cfg}
         print(f"  Jan now : {_fmt(jan_now) or 'defaults (fit off, all layers on GPU, batch 512, MTP off)'}")
-        print(f"  modelfit: {_fmt({k: v for k, v in new.items() if v is not None})}")
+        print(f"  dofit: {_fmt({k: v for k, v in new.items() if v is not None})}")
         if a.apply:
             bak = os.path.join(os.path.dirname(yml), BACKUP)
+            old_bak = os.path.join(os.path.dirname(yml), OLD_BACKUP)
+            if os.path.exists(old_bak) and not os.path.exists(bak):
+                os.replace(old_bak, bak)         # keep the oldest settings, under the new name
             if not os.path.exists(bak):
                 shutil.copyfile(yml, bak)
             with open(yml, encoding="utf-8") as f:

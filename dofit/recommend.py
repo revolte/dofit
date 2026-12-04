@@ -1,9 +1,9 @@
 """Which models from Hugging Face can this machine (or another one) actually run?
 
-  modelfit recommend                       # popular GGUF models
-  modelfit recommend --search qwen         # search Hugging Face
-  modelfit recommend --repo unsloth/X-GGUF --repo Y/Z-GGUF
-  modelfit recommend --ram 8 --vram 0      # for someone else's laptop
+  dofit recommend                       # popular GGUF models
+  dofit recommend --search qwen         # search Hugging Face
+  dofit recommend --repo unsloth/X-GGUF --repo Y/Z-GGUF
+  dofit recommend --ram 8 --vram 0      # for someone else's laptop
 
 Reads only GGUF headers (a few MB per model, cached); no model is downloaded.
 For every model it picks the highest-quality quantization that fits in memory
@@ -100,7 +100,7 @@ def active_params_b(prof):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="modelfit recommend",
+    ap = argparse.ArgumentParser(prog="dofit recommend",
                                  description="Rank Hugging Face GGUF models for a machine.")
     ap.add_argument("--search", help="Hugging Face search text, e.g. 'qwen' or 'coder'")
     ap.add_argument("--repo", action="append", default=[], help="repo id (repeatable)")
@@ -159,7 +159,7 @@ def main(argv=None):
             name = v.name if len(v.name) <= w else "…" + v.name[-(w - 1):]
             print(f"{i:>2}  {name:<{w}}{params:>10}{v.size / GB:>7.1f}G"
                   f"{pl.est_tok_s:>7.0f}  {setup}{flag}")
-        print("\nRun one:  modelfit run hf:<repo>:<quant>   "
+        print("\nRun one:  dofit run hf:<repo>:<quant>   "
               "(downloads it, then starts it with this plan)")
     else:
         print("\nNo model met the requirements; try --min-speed lower or --search smaller models.")

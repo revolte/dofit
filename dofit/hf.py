@@ -1,7 +1,7 @@
 """Read GGUF model headers straight from Hugging Face without downloading models.
 
 Only the first few MB of each file (metadata + tensor table) are fetched with HTTP
-range requests; parsed profiles are cached in ~/.cache/modelfit/hf.
+range requests; parsed profiles are cached in ~/.cache/dofit/hf.
 """
 import dataclasses
 import io
@@ -15,8 +15,8 @@ from . import planner
 from .gguf_reader import read_gguf_stream
 
 HF = "https://huggingface.co"
-CACHE = os.path.expanduser("~/.cache/modelfit/hf")
-UA = {"User-Agent": "modelfit/0.1"}
+CACHE = os.path.expanduser("~/.cache/dofit/hf")
+UA = {"User-Agent": "dofit/0.1"}
 BLOCK = 2 << 20  # fetch headers in 2 MiB ranges
 
 QUANT_RE = re.compile(

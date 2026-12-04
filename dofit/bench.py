@@ -1,6 +1,6 @@
-"""Run a modelfit plan for real with llama-server and compare predicted vs measured.
+"""Run a dofit plan for real with llama-server and compare predicted vs measured.
 
-  modelfit bench qwen3:8b [--ctx 8192] [--server PATH] [--out results.jsonl]
+  dofit bench qwen3:8b [--ctx 8192] [--server PATH] [--out results.jsonl]
 """
 import argparse
 import json
@@ -22,13 +22,13 @@ from .gguf_reader import read_gguf
 MiB = 1024 ** 2
 SERVER_HINT = ("llama-server not found. Install llama.cpp (https://github.com/ggml-org/"
                "llama.cpp), put llama-server on PATH, or pass --server / set "
-               "MODELFIT_LLAMA_SERVER.")
+               "DOFIT_LLAMA_SERVER.")
 
 
 def find_server(explicit=None):
-    """llama-server: --server, $MODELFIT_LLAMA_SERVER, PATH, then common build dirs."""
+    """llama-server: --server, $DOFIT_LLAMA_SERVER, PATH, then common build dirs."""
     from .engines import LLAMA_DIRS, SERVER_EXE
-    for cand in (explicit, os.environ.get("MODELFIT_LLAMA_SERVER"),
+    for cand in (explicit, os.environ.get("DOFIT_LLAMA_SERVER"), os.environ.get("MODELFIT_LLAMA_SERVER"),
                  shutil.which("llama-server"),
                  *[os.path.expanduser(os.path.join(d, SERVER_EXE)) for d in LLAMA_DIRS]):
         if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
@@ -147,7 +147,7 @@ def run(model_path, plan, server, threads, port=8099, n_predict=128, extra=(),
     if _supports(server, "--fit"):
         args += ["--fit", "off"]  # measure *our* plan, not llama.cpp's auto-fit
     result = {"cmd": " ".join(args)}
-    log_path = os.path.join(tempfile.gettempdir(), f"modelfit-bench-{os.getpid()}.log")
+    log_path = os.path.join(tempfile.gettempdir(), f"dofit-bench-{os.getpid()}.log")
 
     # Phase 1: buffer sizes are only logged at -lv 4, but verbose logging slows
     # CPU generation by ~17%, so measure memory and speed in separate starts.
@@ -253,7 +253,7 @@ def report(name, p, plan, pred, meas):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="modelfit.bench")
+    ap = argparse.ArgumentParser(prog="dofit.bench")
     ap.add_argument("models", nargs="+")
     ap.add_argument("--ctx", type=int)
     ap.add_argument("--kv")
@@ -263,7 +263,7 @@ def main(argv=None):
     ap.add_argument("--threads", type=int)
     ap.add_argument("--cold", action="store_true", help="evict model from page cache first")
     ap.add_argument("--extra", default="", help="extra llama-server flags, e.g. '--moe-cache-mib 512'")
-    ap.add_argument("--out", default=os.path.expanduser("~/.cache/modelfit/bench.jsonl"),
+    ap.add_argument("--out", default=os.path.expanduser("~/.cache/dofit/bench.jsonl"),
                     help="results file (JSON lines, appended)")
     a = ap.parse_args(argv)
     a.server = find_server(a.server)

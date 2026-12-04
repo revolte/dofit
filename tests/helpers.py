@@ -2,7 +2,7 @@ import json
 import os
 import struct
 
-from modelfit import hardware, planner
+from dofit import hardware, planner
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 GiB, MiB = 1024 ** 3, 1024 ** 2

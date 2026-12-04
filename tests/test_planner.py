@@ -1,6 +1,6 @@
 import unittest
 
-from modelfit import hardware, planner, run
+from dofit import hardware, planner, run
 
 from .helpers import GiB, MiB, load_profile, test_machine
 

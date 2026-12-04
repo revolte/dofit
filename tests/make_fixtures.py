@@ -10,8 +10,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from modelfit import cli, planner  # noqa: E402
-from modelfit.gguf_reader import read_gguf  # noqa: E402
+from dofit import cli, planner  # noqa: E402
+from dofit.gguf_reader import read_gguf  # noqa: E402
 
 DATA = os.path.join(ROOT, "tests", "data")
 NAMES = {"qwen3:4b": "qwen3-4b", "qwen3:8b": "qwen3-8b", "gemma3:4b": "gemma3-4b",

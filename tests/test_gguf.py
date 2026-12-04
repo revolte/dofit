@@ -2,8 +2,8 @@ import os
 import tempfile
 import unittest
 
-from modelfit import planner
-from modelfit.gguf_reader import read_gguf
+from dofit import planner
+from dofit.gguf_reader import read_gguf
 
 from .helpers import write_gguf
 

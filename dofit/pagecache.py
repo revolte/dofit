@@ -1,9 +1,9 @@
 """Page-cache tools for model files, and reads that bypass the cache (disk speed).
 
-  modelfit pagecache FILE          # how much is resident in RAM (Linux, macOS)
-  modelfit pagecache FILE --evict  # drop it (simulate a cold start; Linux)
+  dofit pagecache FILE          # how much is resident in RAM (Linux, macOS)
+  dofit pagecache FILE --evict  # drop it (simulate a cold start; Linux)
 
-Reading past the OS cache, for `modelfit probe`'s disk test:
+Reading past the OS cache, for `dofit probe`'s disk test:
   Linux    evict the file's pages (posix_fadvise, no root needed), then read
   macOS    F_NOCACHE on the file descriptor
   Windows  FILE_FLAG_NO_BUFFERING (sector-aligned reads into page-aligned memory)

@@ -1,14 +1,14 @@
-"""modelfit: figure out how to run a big GGUF model on the memory you have.
+"""dofit: figure out how to run a big GGUF model on the memory you have.
 
 Usage:
-  modelfit plan  <model.gguf | ollama-name> [--ctx N] [--ram GB --vram GB]
-  modelfit ollama            # plan every locally installed Ollama model
-  modelfit hw                # show detected hardware
-  modelfit probe             # measure this machine's speed (~70 s)
-  modelfit run <model>       # plan + launch llama-server in one command
-  modelfit recommend         # which Hugging Face models fit this machine
-  modelfit bench <model>     # predicted vs measured, for developers
-  modelfit jan               # use modelfit's plan in the Jan app
+  dofit plan  <model.gguf | ollama-name> [--ctx N] [--ram GB --vram GB]
+  dofit ollama            # plan every locally installed Ollama model
+  dofit hw                # show detected hardware
+  dofit probe             # measure this machine's speed (~70 s)
+  dofit run <model>       # plan + launch llama-server in one command
+  dofit recommend         # which Hugging Face models fit this machine
+  dofit bench <model>     # predicted vs measured, for developers
+  dofit jan               # use dofit's plan in the Jan app
 """
 import argparse
 import json
@@ -50,7 +50,7 @@ GGUF_CACHES = [os.environ.get("HF_HUB_CACHE") or os.path.join(
 
 def cached_gguf_models():
     """Yield (name, path) for GGUF files downloaded by Hugging Face tools or llama.cpp
-    (including `modelfit run hf:...`). Shards other than the first are skipped."""
+    (including `dofit run hf:...`). Shards other than the first are skipped."""
     for root in GGUF_CACHES:
         if not os.path.isdir(root):
             continue
@@ -78,7 +78,7 @@ def resolve(model_arg):
         if name == model_arg or name.split(":")[0] == model_arg:
             return path
     sys.exit(f"model not found: {model_arg} (give a .gguf path, an Ollama name, "
-             f"or use `modelfit run hf:<repo>:<quant>` to download one)")
+             f"or use `dofit run hf:<repo>:<quant>` to download one)")
 
 
 def gb(x):
@@ -125,7 +125,31 @@ HELP = {"plan": "show the best way to run one model on this (or another) machine
         "recommend": "rank Hugging Face models that fit this machine",
         "probe": "measure this machine's speed once (~70 s) for better estimates",
         "bench": "measure a plan against llama-server (for developers)",
-        "jan": "write modelfit's plan into the Jan app's model settings (jan.ai)"}
+        "jan": "write dofit's plan into the Jan app's model settings (jan.ai)"}
+
+
+def migrate_old_dirs():
+    """Before the rename (2026-12) settings lived in ~/.config/modelfit and caches in
+    ~/.cache/modelfit. Move only our own files: pdftranslate looks for its old files
+    (glossary, memory, fonts) in the same folders. Returns the moved paths."""
+    import shutil
+    home = os.path.expanduser("~")
+    moves = [(os.path.join(home, ".config", "modelfit", "calibration.json"),
+              os.path.join(home, ".config", "dofit", "calibration.json"))]
+    moves += [(os.path.join(home, ".cache", "modelfit", n), os.path.join(home, ".cache", "dofit", n))
+              for n in ("hf", "llama-server.log", "bench.jsonl")]
+    moved = []
+    for old, new in moves:
+        if os.path.exists(old) and not os.path.exists(new):
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            shutil.move(old, new)
+            moved.append(new)
+    for d in (os.path.join(home, ".config", "modelfit"), os.path.join(home, ".cache", "modelfit")):
+        try:
+            os.rmdir(d)                       # only if now empty
+        except OSError:
+            pass
+    return moved
 
 
 def _safe_console():
@@ -141,16 +165,18 @@ def _safe_console():
 
 def main(argv=None):
     _safe_console()
+    for path in migrate_old_dirs():
+        print(f"moved from the old modelfit folder: {path}", file=sys.stderr)
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] and argv[0] in SUBTOOLS:
         import importlib
         mod = importlib.import_module(f".{SUBTOOLS[argv[0]]}", __package__)
         return mod.main(argv[1:])
     ap = argparse.ArgumentParser(
-        prog="modelfit", description="Run big GGUF models on the memory you have.",
-        epilog="Run `modelfit <command> --help` for a command's options.",
+        prog="dofit", description="Run big GGUF models on the memory you have.",
+        epilog="Run `dofit <command> --help` for a command's options.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--version", action="version", version=f"modelfit {__version__}")
+    ap.add_argument("--version", action="version", version=f"dofit {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
     for name in ("plan", "ollama"):
         sp = sub.add_parser(name, help=HELP[name])
@@ -178,7 +204,7 @@ def main(argv=None):
     show_hw(hw)
     print(f"Speed calibration: {planner.CAL['source']}"
           + ("" if planner.CAL["source"].startswith("probe") or a.ram
-             else "  (run `modelfit probe` for this machine)"))
+             else "  (run `dofit probe` for this machine)"))
     if a.cmd == "plan":
         show_plan(resolve(a.model), hw, a.ctx, a.kv)
     else:
