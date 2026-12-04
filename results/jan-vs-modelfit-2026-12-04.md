@@ -23,3 +23,21 @@ Findings
   Unknown yet whether this is placement or Jan's newer llama.cpp build.
 - modelfit's lead comes from prompt batches (-ub 2048: ~2x prompt reading) and MTP (+10-20% generation).
   Jan has both as settings (ubatch_size, MTP toggle), but both are off by default.
+
+## Step 1: llama.cpp --fit vs modelfit placement (own build b12921, same day, mains power)
+
+First runs suggested fit was faster (31-33 tok/s, 440 / 965 tok/s prompts). Back-to-back A/B runs showed
+that was drift: this laptop switches between a fast and a slow state (long-prompt reading ~985 vs ~665 tok/s,
+seen switching in the middle of one run). Only alternating runs (A B B A) are comparable.
+
+- fit chooses only -ngl and -ot (llama-fit-params): experts of the LAST layers on CPU (12..40 at -ub 512,
+  7..40 + part of 6 at -ub 2048). First vs last layers makes no difference (28 layers: ~29 tok/s both).
+- A/B at -ub 512, identical placement fit vs manual: 28.0-28.5 vs 28.0-29.1 tok/s, 295 vs 297 tok/s prompt.
+- ABBA at -ub 2048, no MTP: modelfit 29-31.6 tok/s, 682-986 prompt; fit 28-30.6, 660-1003.
+  Slow-state pair (fit-2 / mf-2): fit 28.1 / 665, modelfit 29.1 / 682 -> modelfit +3%.
+- ABBA at -ub 2048 + MTP: modelfit 33.3 tok/s, 644 prompt; fit 32.6, 620 -> modelfit +2-4%.
+- fit leaves ~0.7-0.9 GB more GPU memory free (target margin 1024 MiB).
+
+Conclusion: fit's placement is as good as modelfit's, not better; modelfit stays slightly ahead within noise.
+modelfit keeps its own placement (it also predicts speed and plans for other machines); the real gains over
+Jan/llama.cpp defaults are -ub 2048 for MoE (~2.3x prompt reading) and MTP (+15-20% generation).
