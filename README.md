@@ -27,12 +27,14 @@ Dofit was called *modelfit* until December 2026. The first run moves your saved 
 (`~/.config/modelfit`, `~/.cache/modelfit`) to the `dofit` folders; `MODELFIT_LLAMA_SERVER` still works.
 
 ```bash
-pip install .            # from this folder (Python 3.9+)
-# or, to keep it isolated:
+pipx install dofit       # Python 3.9+, no other dependencies (or: pip install dofit)
+# from a copy of this repository instead:
 pipx install .
 ```
 
-You also need **llama-server** from llama.cpp to actually run models. Install
+With Jan, Ollama or LM Studio you need nothing else: `dofit jan`, `dofit ollama` and
+`dofit lmstudio` tune the app you already have. To run models with `dofit run` you also
+need **llama-server** from llama.cpp. Install
 it from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases),
 your package manager (`brew install llama.cpp` on macOS, `winget install llama.cpp`
 on Windows), or build it yourself. Dofit finds it on your `PATH`, in `~/llama.cpp`

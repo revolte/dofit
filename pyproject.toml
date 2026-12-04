@@ -5,14 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dofit"
 dynamic = ["version"]
-description = "Run big GGUF language models on the memory you have: plans GPU/RAM/disk placement for llama.cpp, ranks Hugging Face models for your machine, and launches them."
+description = "Run big AI models on the memory you have: plans GPU/RAM placement for llama.cpp, tunes Jan, Ollama and LM Studio for your PC, and ranks Hugging Face models for your machine."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
-keywords = ["llm", "llama.cpp", "gguf", "local-ai", "moe", "quantization", "offload"]
+keywords = ["llm", "llama.cpp", "gguf", "local-ai", "moe", "quantization", "offload", "ollama", "lm-studio", "jan"]
 classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: End Users/Desktop",
     "Environment :: Console",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
@@ -20,6 +22,10 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+[project.urls]
+Homepage = "https://github.com/revolte/dofit"
+Issues = "https://github.com/revolte/dofit/issues"
+
 [project.scripts]
 dofit = "dofit.cli:main"
 
