@@ -20,7 +20,7 @@ import shutil
 import sys
 
 from . import hardware, planner
-from .cli import gb
+from .cli import app_header, gb
 from .gguf_reader import read_gguf
 
 MiB = 1024 ** 2
@@ -230,10 +230,16 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     data = a.jan_data
+    listing = not (a.apply or a.undo or a.add)
     if not os.path.isdir(os.path.join(data, "llamacpp")):
-        print(f"Jan's data folder was not found at {data}.\n"
-              f"Install and start Jan once (https://jan.ai), or pass --jan-data FOLDER "
-              f"(Jan shows it under Settings > General).", file=sys.stderr)
+        msg = (f"Jan: not installed (no data folder at {data}).\nInstall it from https://jan.ai "
+               f"and start it once, or pass --jan-data FOLDER if you moved its data (Jan shows "
+               f"the folder under Settings > General).")
+        if listing:
+            app_header()
+            print("\n" + msg)
+            return 0
+        print(msg, file=sys.stderr)
         return 1
 
     if a.add:
@@ -248,7 +254,10 @@ def main(argv=None):
 
     models = [m for m in jan_models(data) if m[3].get("embedding") is not True]
     if not models:
-        print("Jan has no llama.cpp chat models yet. Add one: dofit jan --add FILE.gguf")
+        if listing:
+            app_header()
+        print(f"\nJan: installed ({data}), no llama.cpp chat models yet. Add a GGUF file you "
+              f"have: dofit jan --add FILE.gguf")
         return 0
     known = {m[0] for m in models}
     for name in a.models:
@@ -276,14 +285,8 @@ def main(argv=None):
         _restart_hint()
         return 0
 
-    hw = hardware.detect()
-    planner.load_calibration(hardware.machine_id(hw), hw)
-    free = f"RAM {gb(hw.ram_available)} free"
-    if hw.gpus:
-        free += f", GPU {gb(hw.vram_free)} free"
-    print(f"machine: {free} | speed calibration: {planner.CAL['source']}")
-    from .cli import machine_warnings
-    machine_warnings(hw)
+    hw = app_header()
+    print(f"\nJan: {len(models)} chat model{'s' if len(models) != 1 else ''} ({data})")
     total = sum(g.vram_total for g in hw.gpus)
     if hw.gpus and hw.vram_free < 0.6 * total:
         who = "Jan is running and may have a model loaded" if jan_running() else \

@@ -25,6 +25,7 @@ class PlanHf(unittest.TestCase):
 
     def test_unknown_repo_is_a_plain_error(self):
         err = urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
+        self.addCleanup(err.close)
         with mock.patch.object(hf, "list_variants", side_effect=err):
             with self.assertRaisesRegex(ValueError, "no model nobody/none on Hugging Face"):
                 hf.find_variant("nobody/none")

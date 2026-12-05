@@ -39,6 +39,13 @@ def api(path, body=None, method=None, timeout=600):
     return json.loads(text.strip().splitlines()[-1]) if text.strip() else {}
 
 
+def installed():
+    """The Ollama command, or a folder of Ollama models, exists on this computer."""
+    import shutil
+    from .cli import OLLAMA_DIRS
+    return bool(shutil.which("ollama")) or any(d and os.path.isdir(d) for d in OLLAMA_DIRS)
+
+
 def copy_name(name):
     """qwen3:8b -> qwen3:8b-dofit; qwen36 / qwen36:latest -> qwen36:dofit."""
     base, _, tag = name.partition(":")
@@ -85,7 +92,7 @@ def settings_for(p, plan, n_ctx):
 
 
 def main(argv=None):
-    from .cli import gb, ollama_models, show_hw, show_plan
+    from .cli import app_header, gb, ollama_models, show_hw, show_plan
     ap = argparse.ArgumentParser(prog="dofit ollama", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__.split("\n\n", 1)[1])
@@ -101,19 +108,29 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     if not (a.apply or a.undo):        # the original `dofit ollama`: plans, no changes
-        hw = hardware.manual(a.ram, a.vram) if a.ram else hardware.detect()
-        if not a.ram:
-            planner.load_calibration(hardware.machine_id(hw), hw)
-        show_hw(hw)
-        found = sorted(set(ollama_models()))
-        if a.model:
-            found = [m for m in found if a.model in (m[0], m[0].split(":")[0])]
+        if a.ram:
+            hw = hardware.manual(a.ram, a.vram)
+            show_hw(hw)
+        else:
+            hw = app_header()
+        everything = sorted(set(ollama_models()))
+        found = [m for m in everything if not a.model or a.model in (m[0], m[0].split(":")[0])]
+        if not installed():
+            print("\nOllama: not installed (no `ollama` command or model folder found).\n"
+                  "Install it from https://ollama.com, or set OLLAMA_MODELS if its models are "
+                  "elsewhere.")
+            return 0
+        if not everything:
+            print("\nOllama: installed, no models yet. Download one: ollama pull qwen3:8b")
+            return 0
+        print(f"\nOllama: {len(everything)} model{'s' if len(everything) != 1 else ''}")
+        if a.model and not found:
+            print(f"Ollama has no model {a.model}. Its models: "
+                  + ", ".join(n for n, _ in everything))
+            return 1
         for name, blob in found:
             show_plan(blob, hw, a.ctx, a.kv, label=name)
-        if not found:
-            print("No Ollama models found." if not a.model else f"Ollama has no model {a.model}.")
-        else:
-            print("\nTo give Ollama a tuned copy of one: dofit ollama --apply MODEL")
+        print("\nTo give Ollama a tuned copy of one: dofit ollama --apply MODEL")
         return 0
 
     if not a.model:

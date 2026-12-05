@@ -118,6 +118,17 @@ def machine_warnings(hw, indent="  "):
     return msgs
 
 
+def app_header():
+    """The same start for `dofit ollama`, `dofit jan` and `dofit lmstudio`: this machine,
+    its speed calibration and anything slowing it down. Returns the hardware."""
+    hw = hardware.detect()
+    planner.load_calibration(hardware.machine_id(hw), hw)
+    show_hw(hw)
+    print(f"Speed calibration: {planner.CAL['source']}"
+          + ("" if planner.CAL["source"].startswith("probe") else "  (run `dofit probe` for this machine)"))
+    return hw
+
+
 def show_hw(hw, warn=True):
     print(f"RAM: {gb(hw.ram_total)} total, {gb(hw.ram_available)} available | "
           f"CPU threads: {hw.cpu_threads}")

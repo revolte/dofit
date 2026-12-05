@@ -19,7 +19,7 @@ import shutil
 import sys
 
 from . import hardware, planner
-from .cli import gb
+from .cli import app_header, gb
 from .jan import JAN_GPU_RESERVE_MIB, plan_model
 
 MiB = 1024 ** 2
@@ -172,15 +172,23 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     home = a.lmstudio_home
+    listing = not (a.apply or a.undo)
     if not os.path.isdir(os.path.join(home, ".internal")):
-        print(f"LM Studio's folder was not found at {home}.\nInstall and start LM Studio once "
-              f"(https://lmstudio.ai), or pass --lmstudio-home FOLDER.", file=sys.stderr)
+        msg = (f"LM Studio: not installed (no folder at {home}).\nInstall it from "
+               f"https://lmstudio.ai and start it once, or pass --lmstudio-home FOLDER.")
+        if listing:
+            app_header()
+            print("\n" + msg)
+            return 0
+        print(msg, file=sys.stderr)
         return 1
     folder = models_folder(home)
     models = lms_models(folder)
     if not models:
-        print(f"LM Studio has no GGUF models in {folder} yet. Add one in the app, or with "
-              f"`lms import FILE.gguf --symbolic-link` (no copy).")
+        if listing:
+            app_header()
+        print(f"\nLM Studio: installed, no GGUF models in {folder} yet. Download one in the "
+              f"app, or add a file you have: lms import FILE.gguf --symbolic-link (no copy)")
         return 0
     for name in a.models:
         if not any(matches(rel, name) for rel, _ in models):
@@ -212,14 +220,8 @@ def main(argv=None):
         _reload_hint()
         return 0
 
-    hw = hardware.detect()
-    planner.load_calibration(hardware.machine_id(hw), hw)
-    free = f"RAM {gb(hw.ram_available)} free"
-    if hw.gpus:
-        free += f", GPU {gb(hw.vram_free)} free"
-    print(f"machine: {free} | speed calibration: {planner.CAL['source']}")
-    from .cli import machine_warnings
-    machine_warnings(hw)
+    hw = app_header()
+    print(f"\nLM Studio: {len(models)} model{'s' if len(models) != 1 else ''} ({folder})")
     total = sum(g.vram_total for g in hw.gpus)
     if hw.gpus and hw.vram_free < 0.6 * total:
         print(f"  WARNING: only {gb(hw.vram_free)} of {gb(total)} GPU memory is free: a model is "
