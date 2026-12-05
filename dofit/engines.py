@@ -76,6 +76,16 @@ def supports_mtp(path):
     return "draft-mtp" in h or ("--spec-type" in h and "mtp" in h)
 
 
+def safety_args(path, extra=()):
+    """Keep web pages from using the local server: llama-server allows every origin by
+    default, so any site open in the browser could send it requests and read the answers.
+    'localhost' allows only its own chat page. Not added when the user chose origins
+    (`dofit run MODEL -- --cors-origins ...`) or when the server is too old to know it."""
+    if "--cors-origins" in extra or "--cors-origins" not in server_help(path):
+        return []
+    return ["--cors-origins", "localhost"]
+
+
 def engine_args(kind, path, plan, mtp):
     """Extra (args, env) for this engine on top of the plan's common flags."""
     args, env = [], {}

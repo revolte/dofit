@@ -156,6 +156,7 @@ def fetch_profile(variant):
             d = json.load(f)
         if d.get("_size") == variant.size:
             d.pop("_size")
+            d["name"] = planner.model_name(variant.files[0][0], d.get("name"))   # older caches
             return planner.ModelProfile(**d), 0
     fetched, model = 0, None
     for path, size in variant.files:
@@ -167,7 +168,7 @@ def fetch_profile(variant):
         else:  # later shards: add their tensors (sizes already per-shard)
             model.tensors.extend(m.tensors)
     prof = planner.profile(model)
-    prof.name = model.metadata.get("general.name") or variant.repo.split("/")[-1]
+    prof.name = planner.model_name(variant.files[0][0], model.metadata.get("general.name"))
     os.makedirs(CACHE, exist_ok=True)
     with open(cp, "w", encoding="utf-8") as f:
         json.dump({**dataclasses.asdict(prof), "_size": variant.size}, f)

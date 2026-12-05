@@ -219,6 +219,20 @@ def _recurrent_layers(model, n_layers, tensors_by_layer):
     return out
 
 
+_SHARD = re.compile(r"-\d{5}-of-\d{5}(?=\.gguf$)", re.I)
+
+
+def model_name(path, meta_name=None):
+    """The name to show: the file name, which uploaders keep accurate (Qwen's own
+    Qwen3-4B-Q4_K_M.gguf says "Qwen3 4B Instruct Awq" inside). The name stored in the file
+    only when the file name says nothing (Ollama's sha256-... blobs)."""
+    base = _SHARD.sub("", os.path.basename(str(path or "")).replace("\\", "/").split("/")[-1])
+    stem = base[:-5] if base.lower().endswith(".gguf") else base
+    if stem and not re.fullmatch(r"(sha256[-:])?[0-9a-f]{16,}", stem, re.I):
+        return stem
+    return meta_name or stem or "model"
+
+
 def profile(model):
     n_layers_all = int(model.get("block_count", 0))
     n_nextn = int(model.get("nextn_predict_layers", 0) or 0)
@@ -281,7 +295,7 @@ def profile(model):
     rs = (max(0, d_conv - 1) * (d_inner + 2 * n_group * d_state) + d_state * d_inner) * 4
     quant = max(type_bytes, key=type_bytes.get) if type_bytes else "?"
     return ModelProfile(
-        name=model.metadata.get("general.name") or os.path.basename(model.path),
+        name=model_name(model.path, model.metadata.get("general.name")),
         arch=model.arch, n_layers=n_layers, n_params_b=n_params / 1e9,
         quant=quant, n_ctx_train=int(model.get("context_length", 4096)),
         n_vocab=model.array_lengths.get("tokenizer.ggml.tokens",

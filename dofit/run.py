@@ -120,6 +120,9 @@ def launch(cmd, log_path, port, host, timeout=900, env=None):
         time.sleep(0.5)
 
 
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     extra = []
@@ -133,7 +136,8 @@ def main(argv=None):
     ap.add_argument("--kv", choices=list(planner.KV_BYTES), help="force KV cache type")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--host", default="127.0.0.1",
-                    help="use 0.0.0.0 to allow other devices on your network")
+                    help="use 0.0.0.0 to allow other devices on your network (then also set a key: "
+                         "-- --api-key SECRET)")
     ap.add_argument("--threads", type=int, help="default: the fastest count found by `dofit probe`, else one per physical core")
     ap.add_argument("--vram-reserve", type=int, default=planner.GPU_RESERVE // MiB,
                     metavar="MB", help="GPU memory to leave free (default %(default)s)")
@@ -193,6 +197,7 @@ def main(argv=None):
         if variant:  # llama-server downloads (and caches) the exact file itself
             args = ["-hf", variant.repo, "-hff", variant.files[0][0]] + args[2:]
         more, env = engines.engine_args(kind, server, pl, mtp)
+        more += engines.safety_args(server, extra)
         cmd = [server] + args + ["--host", a.host, "--port", str(a.port)] + more
         return cmd + extra, env
 
@@ -242,6 +247,10 @@ def main(argv=None):
         print(f"  GPU ran out of memory; backing off: {change}")
         plan = smaller
 
+    if a.host not in LOOPBACK and "--api-key" not in extra:
+        print(f"  WARNING: --host {a.host} lets other devices on your network use this server, "
+              f"and it has no password. Add one: dofit run MODEL --host {a.host} -- --api-key "
+              f"SOME-SECRET (clients then send it as their API key).")
     host = "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host
     print(f"Ready in {time.time() - t0:.0f} s: http://{host}:{a.port}  "
           f"(chat in the browser, or OpenAI-compatible API at /v1/chat/completions)")
