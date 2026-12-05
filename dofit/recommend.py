@@ -20,6 +20,32 @@ GB = 1e9
 MAX_BPW = 6.8        # up to Q6_K: above it quality gains are negligible, speed drops
 LOW_BPW = 3.6        # below ~Q3_K_M quality loss becomes noticeable
 BIGGER_THAN_MEMORY = 3.0   # consider files up to this many times RAM + VRAM (MoE streaming)
+# Who made the files. Model makers publish official GGUFs; these quantizers are widely used and
+# keep the original model. Everyone else is ranked after them (Windows test: an "Abliterated-
+# Uncensored" IQ1_M upload came out above Qwen's own Qwen3-4B-GGUF).
+OFFICIAL = {"qwen", "meta-llama", "google", "mistralai", "microsoft", "deepseek-ai", "ibm-granite",
+            "openai", "nvidia", "allenai", "huggingfacetb", "zai-org", "moonshotai", "ggml-org",
+            "baidu", "tencent", "lgai-exaone", "cohereforai", "stepfun-ai", "minimaxai"}
+TRUSTED = {"unsloth", "bartowski", "lmstudio-community", "mradermacher", "thebloke"}
+MODIFIED = ("abliterat", "uncensor", "heretic", "jailbr", "nsfw", "erotic", "rp-")
+
+
+def source(repo):
+    """'official', 'trusted' (known quantizer), 'modified' (uncensored etc.) or 'other'."""
+    owner = repo.split("/")[0].lower()
+    if any(w in repo.lower() for w in MODIFIED):
+        return "modified"
+    if owner in OFFICIAL:
+        return "official"
+    return "trusted" if owner in TRUSTED else "other"
+
+
+def rank_key(r, sort):
+    """Normal compression from known sources first; then size (or speed)."""
+    tier = {"official": 0, "trusted": 0, "other": 1, "modified": 2}[source(r["repo"])]
+    squeezed = r["bpw"] < LOW_BPW
+    main = -r["profile"].n_params_b if sort == "size" else -r["plan"].est_tok_s
+    return (squeezed, tier, main)
 
 
 def _bpw(variant, prof):
@@ -75,8 +101,13 @@ def evaluate_repo(repo, hw, ctx, min_speed):
         return {**res, "too_slow": True, "variant": smallest, "profile": prof,
                 "plan": plan_for(smallest, prof)}
 
-    # highest quality first; confirm with the variant's exact header
-    for bpw, v, prof, plan in sorted(scored, key=lambda s: -s[0]):
+    # Highest quality that fits in free memory first: reading part of a MoE from disk works
+    # but its speed is the least certain estimate (Windows test: a 19 GB file was ranked
+    # first for 13 GB free). Heavily compressed or disk-streaming variants only when needed.
+    def order(s):
+        bpw, _, _, plan = s
+        return (plan.disk_streaming, bpw < LOW_BPW, -bpw)
+    for bpw, v, prof, plan in sorted(scored, key=order):
         if v is not ref:
             try:
                 prof, n = hf.fetch_profile(v)
@@ -95,6 +126,8 @@ def evaluate_repo(repo, hw, ctx, min_speed):
 def active_params_b(prof):
     if not prof.is_moe:
         return prof.n_params_b
+    if prof.n_expert_params_b and prof.n_expert:
+        return prof.n_params_b - prof.n_expert_params_b * (1 - prof.n_expert_used / prof.n_expert)
     exp_share = sum(prof.layer_expert_bytes) / max(1, prof.total_bytes)
     return prof.n_params_b * (1 - exp_share * (1 - prof.active_fraction))
 
@@ -141,23 +174,29 @@ def main(argv=None):
     print()
 
     good = [r for r in results if "plan" in r and not r.get("too_slow")]
-    key = ((lambda r: -r["profile"].n_params_b) if a.sort == "size"
-           else (lambda r: -r["plan"].est_tok_s))
-    good.sort(key=key)
+    good.sort(key=lambda r: rank_key(r, a.sort))
     if good:
         w = min(70, max(len(r["variant"].name) for r in good))
-        print(f"\n{'#':>2}  {'model (repo:quant)':<{w}}{'params':>10}{'size':>8}{'tok/s':>7}  setup")
+        print(f"\n{'#':>2}  {'model (repo:quant)':<{w}}{'params':>12}{'size':>8}{'tok/s':>7}  setup")
         for i, r in enumerate(good, 1):
             v, p, pl = r["variant"], r["profile"], r["plan"]
-            params = f"{p.n_params_b:.0f}B" if p.n_params_b >= 10 else f"{p.n_params_b:.1f}B"
+            params = f"{p.n_params_b:.0f}B" if p.n_params_b >= 100 else f"{p.n_params_b:.1f}B"
             if p.is_moe:
-                params += f"/{active_params_b(p):.0f}A"
+                params += f"/{active_params_b(p):.1f}A"
             setup = ("GPU" if pl.strategy == "full GPU" else
                      "CPU" if pl.strategy == "CPU only" else
                      "GPU+RAM experts" if pl.strategy.startswith("MoE") else "GPU+CPU")
-            flag = "  (heavily compressed)" if r["bpw"] < LOW_BPW else ""
+            notes = []
+            src = source(r["repo"])
+            if src in ("official", "modified"):
+                notes.append(src + (" (uncensored or altered)" if src == "modified" else ""))
+            if r["bpw"] < LOW_BPW:
+                notes.append("heavily compressed")
+            if pl.disk_streaming:
+                notes.append("reads part from disk")
+            flag = ("  " + ", ".join(notes)) if notes else ""
             name = v.name if len(v.name) <= w else "…" + v.name[-(w - 1):]
-            print(f"{i:>2}  {name:<{w}}{params:>10}{v.size / GB:>7.1f}G"
+            print(f"{i:>2}  {name:<{w}}{params:>12}{v.size / GB:>7.1f}G"
                   f"{pl.est_tok_s:>7.0f}  {setup}{flag}")
         print("\nRun one:  dofit run hf:<repo>:<quant>   "
               "(downloads it, then starts it with this plan)")

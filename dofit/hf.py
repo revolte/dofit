@@ -154,7 +154,7 @@ def fetch_profile(variant):
     if os.path.exists(cp):
         with open(cp, encoding="utf-8") as f:
             d = json.load(f)
-        if d.get("_size") == variant.size:
+        if d.get("_size") == variant.size and "n_expert_params_b" in d:   # else: older cache
             d.pop("_size")
             d["name"] = planner.model_name(variant.files[0][0], d.get("name"))   # older caches
             return planner.ModelProfile(**d), 0

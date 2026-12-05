@@ -152,6 +152,7 @@ class ModelProfile:
     n_nextn: int = 0            # MTP/NextN layers: skipped by llama.cpp, but count in -ngl
     is_recr: list = field(default_factory=list)  # per layer: recurrent (SSM / linear attn)?
     rs_bytes_per_layer: int = 0  # fixed recurrent state per recurrent layer
+    n_expert_params_b: float = 0.0   # parameters in routed MoE experts (0: unknown)
 
     @property
     def n_slots(self):
@@ -255,6 +256,7 @@ def profile(model):
     has_output_weight = False
     max_expert_tensor = 0
     n_params = 0
+    n_expert_params = 0
     type_bytes = {}
     tensors_by_layer = {}
     for t in model.tensors:
@@ -267,6 +269,8 @@ def profile(model):
         for d in t.shape:
             count *= d
         n_params += count
+        if "_exps" in t.name:
+            n_expert_params += count
         type_bytes[t.type_name] = type_bytes.get(t.type_name, 0) + t.nbytes
         m = _LAYER_RE.match(t.name)
         if m and int(m.group(1)) < n_layers:
@@ -306,6 +310,7 @@ def profile(model):
         tied_embeddings=tied, kv_bytes_per_token=kv,
         is_swa=_swa_layers(model, n_layers),
         n_expert=int(model.get("expert_count", 0)),
+        n_expert_params_b=n_expert_params / 1e9,
         n_expert_used=int(model.get("expert_used_count", 0)),
         sliding_window=int(model.get("attention.sliding_window", 0)),
         max_expert_tensor=max_expert_tensor,
