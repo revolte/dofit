@@ -18,7 +18,7 @@ from . import planner
 from .gguf_reader import read_gguf_stream
 
 HF = "https://huggingface.co"
-CACHE = os.path.expanduser("~/.cache/dofit/hf")
+CACHE = os.path.normpath(os.path.expanduser("~/.cache/dofit/hf"))
 UA = {"User-Agent": "dofit"}
 MODELS = os.path.expanduser(os.path.join("~", ".cache", "dofit", "models"))
 BLOCK = 2 << 20  # fetch headers in 2 MiB ranges

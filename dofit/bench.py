@@ -30,7 +30,7 @@ def find_server(explicit=None):
     from .engines import LLAMA_DIRS, SERVER_EXE
     for cand in (explicit, os.environ.get("DOFIT_LLAMA_SERVER"), os.environ.get("MODELFIT_LLAMA_SERVER"),
                  shutil.which("llama-server"),
-                 *[os.path.expanduser(os.path.join(d, SERVER_EXE)) for d in LLAMA_DIRS]):
+                 *[os.path.normpath(os.path.expanduser(os.path.join(d, SERVER_EXE))) for d in LLAMA_DIRS]):
         if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     sys.exit(SERVER_HINT if not explicit else f"llama-server not found at {explicit}")
@@ -263,7 +263,7 @@ def main(argv=None):
     ap.add_argument("--threads", type=int)
     ap.add_argument("--cold", action="store_true", help="evict model from page cache first")
     ap.add_argument("--extra", default="", help="extra llama-server flags, e.g. '--moe-cache-mib 512'")
-    ap.add_argument("--out", default=os.path.expanduser("~/.cache/dofit/bench.jsonl"),
+    ap.add_argument("--out", default=os.path.normpath(os.path.expanduser("~/.cache/dofit/bench.jsonl")),
                     help="results file (JSON lines, appended)")
     a = ap.parse_args(argv)
     a.server = find_server(a.server)

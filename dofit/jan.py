@@ -43,9 +43,9 @@ def data_folder():
     if sys.platform == "win32":
         base = os.environ.get("APPDATA", os.path.expanduser("~\\AppData\\Roaming"))
     elif sys.platform == "darwin":
-        base = os.path.expanduser("~/Library/Application Support")
+        base = os.path.normpath(os.path.expanduser("~/Library/Application Support"))
     else:
-        base = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+        base = os.environ.get("XDG_DATA_HOME", os.path.normpath(os.path.expanduser("~/.local/share")))
     return os.path.join(base, "Jan", "data")
 
 

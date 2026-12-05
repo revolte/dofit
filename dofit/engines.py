@@ -47,7 +47,7 @@ def kind_of(path):
 
 
 def _executable(p):
-    p = os.path.expanduser(p)
+    p = os.path.normpath(os.path.expanduser(p))
     return p if os.path.isfile(p) and os.access(p, os.X_OK) else None
 
 

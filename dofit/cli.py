@@ -20,7 +20,7 @@ from . import __version__, hardware, planner
 from .gguf_reader import read_gguf
 
 GiB = 1024 ** 3
-OLLAMA_DIRS = [os.path.expanduser("~/.ollama/models"), "/usr/share/ollama/.ollama/models",
+OLLAMA_DIRS = [os.path.normpath(os.path.expanduser("~/.ollama/models")), "/usr/share/ollama/.ollama/models",
                os.environ.get("OLLAMA_MODELS", "")]
 
 
@@ -49,8 +49,8 @@ def ollama_models():
 
 
 GGUF_CACHES = [os.environ.get("HF_HUB_CACHE") or os.path.join(
-                   os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub"),
-               os.environ.get("LLAMA_CACHE") or os.path.expanduser("~/.cache/llama.cpp")]
+                   os.environ.get("HF_HOME", os.path.normpath(os.path.expanduser("~/.cache/huggingface"))), "hub"),
+               os.environ.get("LLAMA_CACHE") or os.path.normpath(os.path.expanduser("~/.cache/llama.cpp"))]
 
 
 def cached_gguf_models():

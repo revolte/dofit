@@ -346,7 +346,7 @@ def main(argv=None):
         print(f"          -> using {cpu_bw/1e9:.1f} GB/s, model-to-model spread "
               f"{spread:.0%}")
 
-    disk_bw, disk_rand_bw = disk_read_bw(os.path.expanduser("~/.cache/dofit"),
+    disk_bw, disk_rand_bw = disk_read_bw(os.path.normpath(os.path.expanduser("~/.cache/dofit")),
                                          big_file=random_read_file(
                                              [a.disk_file] if a.disk_file else [path]))
     entry.update(disk_bw=disk_bw, disk_rand_bw=disk_rand_bw)

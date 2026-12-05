@@ -69,7 +69,7 @@ def speed_range(plan):
     cpu_share = b.get("read_cpu", 0) / total if total else 0
     u = GPU_SPREAD + cpu_share * CAL["cpu_spread"] / 2
     return plan.est_tok_s * (1 - u), plan.est_tok_s * (1 + u)
-CAL_PATH = os.path.expanduser("~/.config/dofit/calibration.json")
+CAL_PATH = os.path.normpath(os.path.expanduser("~/.config/dofit/calibration.json"))
 
 
 def load_calibration(machine_id, hw=None):
