@@ -208,6 +208,31 @@ def pick_model(hw, explicit=None):
     return cands[0][1]
 
 
+def disk_only(mid, a, hint=""):
+    """Measure only the disk (no llama-server installed yet) and keep any earlier results."""
+    print(f"Machine : {mid}")
+    print("llama-server was not found, so only the disk is measured now. Model speeds need it:")
+    if hint:
+        print("          " + hint.strip().replace("\n", "\n          "))
+    t0 = time.time()
+    files = [a.disk_file] if a.disk_file else []
+    big = random_read_file(files)
+    disk_bw, disk_rand_bw = disk_read_bw(os.path.expanduser(os.path.join("~", ".cache", "dofit")),
+                                         big_file=big)
+    print(f"Disk    : {disk_bw/1e9:.2f} GB/s sequential, {disk_rand_bw/1e9:.2f} GB/s random "
+          "(MoE experts that do not fit in RAM)")
+    if not big:
+        print("          (random reads used a small scratch file and may read too fast; "
+              "pass --disk-file with a big model of yours)")
+    entry = planner.load_calibration(mid) or {}
+    entry.update(disk_bw=disk_bw, disk_rand_bw=disk_rand_bw)
+    entry.setdefault("time", time.strftime("%F %T"))
+    planner.save_calibration(mid, entry)
+    print(f"Saved the disk speeds to {planner.CAL_PATH} ({time.time() - t0:.0f} s). Run `dofit probe` "
+          f"again after installing llama.cpp to measure model speeds too.")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="dofit probe")
     ap.add_argument("--model", help="GGUF path or Ollama name (default: smallest local)")
@@ -219,10 +244,14 @@ def main(argv=None):
     ap.add_argument("--disk-file", help="a big model file of yours (>= 4 GB) for the random-read "
                     "test (default: the biggest one dofit finds)")
     a = ap.parse_args(argv)
-    a.server = find_server(a.server)
-
     hw = hardware.detect()
     mid = hardware.machine_id(hw)
+    try:
+        a.server = find_server(a.server)
+    except SystemExit as e:   # no llama-server: the disk test does not need one
+        if a.server:
+            raise
+        return disk_only(mid, a, hint=str(e.code or ""))
     threads = a.threads or hw.cpu_threads
     path = pick_model(hw, a.model)
     p = planner.profile(read_gguf(path))
