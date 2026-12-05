@@ -167,4 +167,4 @@ if __name__ == "__main__":
     if "--evict" in sys.argv and not evict(sys.argv[1]):
         print("evicting is not supported on this system", file=sys.stderr)
     r, s = resident_bytes(sys.argv[1])
-    print(f"{r / 2**30:.2f} / {s / 2**30:.2f} GiB resident ({r / s:.0%})")
+    print(f"{r / 1e9:.2f} / {s / 1e9:.2f} GB resident ({r / s:.0%})")

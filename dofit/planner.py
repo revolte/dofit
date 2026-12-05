@@ -533,7 +533,7 @@ def make_plan(p, hw, n_ctx=None, kv_type=None, vram_reserve=None, **bw):
     if best.disk_streaming and p.is_moe:
         over = best.ram_bytes - max(0, hw.ram_available - RAM_RESERVE)
         best.notes.append(
-            f"the experts need {over / GiB:.0f} GB more than the free RAM: rarely used ones "
+            f"the experts need {over / 1e9:.0f} GB more than the free RAM: rarely used ones "
             f"stay on disk (~{best.breakdown.get('moe_miss', 0):.0%} of expert reads, after "
             "warm-up). Closing other apps speeds it up.")
         best.notes.append(

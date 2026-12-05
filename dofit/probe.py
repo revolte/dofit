@@ -295,7 +295,7 @@ def main(argv=None):
             g = b["read_gpu"] + planner.kv_bytes(q, n_ctx_used + N_GEN // 2, "f16",
                                                  range(q.n_layers))
             pts.append((g, t))
-            print(f"GPU     : {q.name}: {1/t:.1f} tok/s ({g/2**30:.2f} GiB read per token)")
+            print(f"GPU     : {q.name}: {1/t:.1f} tok/s ({g/1e9:.2f} GB read per token)")
         gpu_bw = overhead = None
         if len(pts) == 2 and pts[1][1] > pts[0][1]:
             gpu_bw = (pts[1][0] - pts[0][0]) / (pts[1][1] - pts[0][1])

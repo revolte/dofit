@@ -101,7 +101,8 @@ def hf_profile(spec):
 
 
 def gb(x):
-    return f"{x / GiB:.2f} GB"
+    """Sizes in decimal GB (10^9 bytes), as Hugging Face, Ollama and LM Studio show them."""
+    return f"{x / 1e9:.2f} GB"
 
 
 def machine_warnings(hw, indent="  "):
