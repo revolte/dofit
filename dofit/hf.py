@@ -8,6 +8,8 @@ import io
 import json
 import os
 import re
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,7 +19,8 @@ from .gguf_reader import read_gguf_stream
 
 HF = "https://huggingface.co"
 CACHE = os.path.expanduser("~/.cache/dofit/hf")
-UA = {"User-Agent": "dofit/0.1"}
+UA = {"User-Agent": "dofit"}
+MODELS = os.path.expanduser(os.path.join("~", ".cache", "dofit", "models"))
 BLOCK = 2 << 20  # fetch headers in 2 MiB ranges
 
 QUANT_RE = re.compile(
@@ -214,3 +217,94 @@ def find_variant(spec):
             return v
     raise ValueError(f"{repo} has no {quant}; available: "
                      + ", ".join(v.quant for v in variants))
+
+
+# ------------------------------------------------------------------ download --
+# dofit downloads models itself (llama-server's own -hf download writes only to its log:
+# on the Windows test PC the terminal showed nothing for 27 minutes and looked frozen).
+
+def _existing_copy(repo, path, size):
+    """A complete copy already on disk: dofit's own folder, the Hugging Face cache
+    (huggingface-cli, llama-server -hf on most builds) or llama.cpp's own cache."""
+    name = os.path.basename(path)
+    cands = [os.path.join(MODELS, *repo.split("/"), *path.split("/"))]
+    hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
+        os.environ.get("HF_HOME") or os.path.expanduser(os.path.join("~", ".cache", "huggingface")), "hub")
+    snaps = os.path.join(hub, "models--" + repo.replace("/", "--"), "snapshots")
+    if os.path.isdir(snaps):
+        cands += [os.path.join(snaps, rev, *path.split("/")) for rev in os.listdir(snaps)]
+    lc = os.environ.get("LLAMA_CACHE") or (
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "llama.cpp") if os.name == "nt"
+        else os.path.expanduser(os.path.join("~", ".cache", "llama.cpp")))
+    cands.append(os.path.join(lc, repo.replace("/", "_") + "_" + name))
+    for c in cands:
+        try:
+            if os.path.getsize(c) == size:
+                return c
+        except OSError:
+            pass
+    return None
+
+
+def _fmt_time(sec):
+    sec = int(sec)
+    return f"{sec // 3600}h{sec % 3600 // 60:02d}m" if sec >= 3600 else f"{sec // 60}m{sec % 60:02d}s"
+
+
+def download(variant, out=None, chunk=1 << 20):
+    """Download every file of a variant (resuming a partial download) with progress;
+    returns the local path of the first file. Files already on disk are reused."""
+    out = out or sys.stderr
+    total = variant.size
+    done = 0
+    first = None
+    headers = dict(UA)
+    if os.environ.get("HF_TOKEN"):
+        headers["Authorization"] = f"Bearer {os.environ['HF_TOKEN']}"
+    t0, last = time.time(), 0.0
+    fetched = 0                      # bytes fetched by this run: the speed shown
+    for path, size in variant.files:
+        have = _existing_copy(variant.repo, path, size)
+        if have:
+            done += size
+            first = first or have
+            continue
+        dest = os.path.join(MODELS, *variant.repo.split("/"), *path.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        part = dest + ".part"
+        pos = os.path.getsize(part) if os.path.exists(part) else 0
+        if pos > size:
+            pos = 0
+        req = urllib.request.Request(_url(variant.repo, path),
+                                     headers={**headers, "Range": f"bytes={pos}-"} if pos else headers)
+        with urllib.request.urlopen(req, timeout=60) as r:
+            if pos and r.status != 206:
+                pos = 0              # server sent the whole file: start over
+            with open(part, "ab" if pos else "wb") as f:
+                got = pos
+                while True:
+                    buf = r.read(chunk)
+                    if not buf:
+                        break
+                    f.write(buf)
+                    got += len(buf)
+                    fetched += len(buf)
+                    now = time.time()
+                    if now - last >= 0.5 or got == size:
+                        last = now
+                        cur = done + got
+                        rate = fetched / max(0.1, now - t0)
+                        left = (total - cur) / rate if rate > 0 else 0
+                        out.write(f"\r  downloading {cur / 1e9:.2f} / {total / 1e9:.2f} GB "
+                                  f"({cur * 100 // max(1, total)}%), {rate / 1e6:.0f} MB/s, "
+                                  f"{_fmt_time(left)} left   ")
+                        out.flush()
+        if got != size:
+            raise OSError(f"download of {path} stopped at {got} of {size} bytes; "
+                          f"run the same command again to resume")
+        os.replace(part, dest)
+        done += size
+        first = first or dest
+    if time.time() - t0 > 1:
+        out.write("\n")
+    return first

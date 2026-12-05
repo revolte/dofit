@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
 
 from . import engines, hardware, hf, planner
 from .bench import _get, find_server
@@ -195,18 +196,32 @@ def main(argv=None):
 
     def command(pl):
         args = pl.server_args(path, threads)
-        if variant:  # llama-server downloads (and caches) the exact file itself
-            args = ["-hf", variant.repo, "-hff", variant.files[0][0]] + args[2:]
         more, env = engines.engine_args(kind, server, pl, mtp)
         more += engines.safety_args(server, extra)
         cmd = [server] + args + ["--host", a.host, "--port", str(a.port)] + more
         return cmd + extra, env
 
+    if variant:   # where the file is, or will be once downloaded
+        path = (hf._existing_copy(variant.repo, *variant.files[0])
+                or os.path.join(hf.MODELS, *variant.repo.split("/"), *variant.files[0][0].split("/")))
     if a.dry_run:
         cmd, env = command(plan)
         print("  command:", " ".join([f"{k}={v}" for k, v in env.items()] + [shlex.join(cmd)]))
         return 0
 
+    if variant:
+        have = hf._existing_copy(variant.repo, variant.files[0][0], variant.files[0][1])
+        if not have:
+            print(f"Downloading {variant.name} ({variant.size / 1e9:.1f} GB) to {hf.MODELS} "
+                  f"(Ctrl+C stops; running the same command again resumes) ...", flush=True)
+        try:
+            path = hf.download(variant, out=sys.stdout)
+        except (OSError, urllib.error.URLError) as e:
+            sys.exit(f"download failed: {e}")
+        except KeyboardInterrupt:
+            print("\nDownload stopped; run the same command again to resume.")
+            return 130
+        print(f"  model file: {path}")
     os.makedirs(LOG_DIR, exist_ok=True)
     log_path = os.path.join(LOG_DIR, "llama-server.log")
     attempt, bind_waits = 0, 0
@@ -214,11 +229,8 @@ def main(argv=None):
         cmd, env = command(plan)
         print(f"Starting {kind} llama-server (log: {log_path}) ...", flush=True)
         t0 = time.time()
-        if variant and attempt == 0:
-            print(f"  (first run downloads {variant.size / 1e9:.1f} GB into the Hugging Face cache (~/.cache/huggingface/hub); "
-                  f"progress in the log)", flush=True)
         proc, failure = launch(cmd, log_path, a.port, a.host,
-                               timeout=6 * 3600 if variant else 900, env=env)
+                               timeout=900, env=env)
         if failure is None:
             break
         low = failure.lower()
