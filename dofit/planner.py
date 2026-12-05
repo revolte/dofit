@@ -85,6 +85,7 @@ def load_calibration(machine_id, hw=None):
                                           "token_overhead", "cpu_spread", "cpu_attn_bw")
                     if entry.get(k) is not None})
         CAL["source"] = f"probe {entry.get('time', '')}"
+        CAL["state"] = entry.get("state") or {}
         if hw is not None and entry.get("best_threads"):
             hw.cpu_threads = int(entry["best_threads"])
     return entry

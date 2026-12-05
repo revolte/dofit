@@ -135,6 +135,7 @@ def manual(ram_gb, vram_gb=0.0, threads=8):
     hw = Hardware(int(ram_gb * GiB), int(ram_gb * 0.85 * GiB), 0, threads)
     if vram_gb:
         hw.gpus.append(GPU("manual GPU", int(vram_gb * GiB), int(vram_gb * GiB), "cuda"))
+    hw.manual = True          # not this machine: no warnings about its power state
     return hw
 
 
@@ -159,6 +160,62 @@ def cpu_name():
     return platform.processor() or platform.machine()
 
 
+def _num(x):
+    try:
+        return float(x.strip().split()[0])
+    except (ValueError, IndexError, AttributeError):
+        return None
+
+
+def gpu_power():
+    """Power limits of the first NVIDIA GPU in watts: {"limit_w", "default_w", "max_w"} (None
+    when unknown). A laptop's power-saving mode lowers the enforced limit: on the Windows test
+    PC (RTX 4050) it capped the GPU at 20 W and generation ran 6x slower."""
+    if not shutil.which("nvidia-smi"):
+        return {}
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=enforced.power.limit,"
+                              "power.default_limit,power.max_limit", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    first = out.strip().splitlines()[0] if out.strip() else ""
+    vals = [_num(v) for v in first.split(",")] if first else []
+    if len(vals) != 3:
+        return {}
+    return dict(zip(("limit_w", "default_w", "max_w"), vals))
+
+
+LOW_POWER_PROFILES = ("low-power", "quiet", "cool")
+
+
+def speed_warnings(state):
+    """Plain-language warnings for a machine_state() that slows models down."""
+    out = []
+    if state.get("on_ac_power") is False:
+        out.append("running on battery: laptops are often 2-3x slower; plug in for full speed")
+    if state.get("power_profile") in LOW_POWER_PROFILES:
+        out.append(f"power profile is '{state['power_profile']}': choose 'balanced' or "
+                   f"'performance' for full speed")
+    lim, dft = state.get("gpu_power_w"), state.get("gpu_default_power_w")
+    if lim and dft and lim < 0.75 * dft:
+        out.append(f"the GPU is held to {lim:.0f} W of its usual {dft:.0f} W (power-saving "
+                   f"mode?): models run much slower; switch the laptop to its "
+                   f"performance or balanced mode")
+    return out
+
+
+def state_differs(then, now):
+    """Why speeds measured in state `then` (a calibration) may not hold in state `now`."""
+    out = []
+    if then.get("on_ac_power") is True and now.get("on_ac_power") is False:
+        out.append("calibrated on mains power, now on battery")
+    a, b = then.get("gpu_power_w"), now.get("gpu_power_w")
+    if a and b and (b < 0.75 * a or a < 0.75 * b):
+        out.append(f"calibrated with the GPU at {a:.0f} W, now {b:.0f} W")
+    return out
+
+
 def machine_id(hw):
     """Key for per-machine calibration: CPU + GPUs + RAM size."""
     gpus = "+".join(g.name for g in hw.gpus) or "no-gpu"
@@ -172,10 +229,20 @@ def machine_state(hw=None):
              "vram_free": hw.vram_free if hw.gpus else 0}
     try:
         import glob
+        # The battery says best whether the laptop runs on it; AC/ADP* "online" misses
+        # USB-C chargers (ucsi-source-psy-*).
+        statuses = []
+        for p in glob.glob("/sys/class/power_supply/BAT*/status"):
+            with open(p) as f:
+                statuses.append(f.read().strip())
+        online = []
         for p in glob.glob("/sys/class/power_supply/*/online"):
-            if "/A" in p:  # AC adapter (ADP*, AC*)
-                with open(p) as f:
-                    state["on_ac_power"] = f.read().strip() == "1"
+            with open(p) as f:
+                online.append(f.read().strip() == "1")
+        if statuses:
+            state["on_ac_power"] = "Discharging" not in statuses
+        elif online:
+            state["on_ac_power"] = any(online)
         with open("/sys/firmware/acpi/platform_profile") as f:
             state["power_profile"] = f.read().strip()
     except OSError:
@@ -193,6 +260,11 @@ def machine_state(hw=None):
                 state["on_ac_power"] = ps.ACLineStatus == 1
         except OSError:
             pass
+    pw = gpu_power()
+    if pw.get("limit_w"):
+        state["gpu_power_w"] = pw["limit_w"]
+    if pw.get("default_w"):
+        state["gpu_default_power_w"] = pw["default_w"]
     if shutil.which("nvidia-smi"):
         try:
             out = subprocess.run(["nvidia-smi", "--query-gpu=temperature.gpu",

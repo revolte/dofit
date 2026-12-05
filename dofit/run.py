@@ -21,7 +21,7 @@ import time
 
 from . import engines, hardware, hf, planner
 from .bench import _get, find_server
-from .cli import gb, resolve
+from .cli import gb, machine_warnings, resolve
 from .gguf_reader import read_gguf
 
 MiB = 1024 ** 2
@@ -185,6 +185,7 @@ def main(argv=None):
     if hw.gpus:
         free += f", GPU {gb(hw.vram_free)} free"
     print(f"  machine: {free}, {threads} threads | speed calibration: {planner.CAL['source']}")
+    machine_warnings(hw, indent="  ")
     describe(p, plan)
     print(f"  engine : {'ik_llama.cpp' if kind == 'ik' else 'llama.cpp'} ({server})"
           + ("  + MTP speculative decoding" if mtp else ""))

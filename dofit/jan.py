@@ -282,6 +282,8 @@ def main(argv=None):
     if hw.gpus:
         free += f", GPU {gb(hw.vram_free)} free"
     print(f"machine: {free} | speed calibration: {planner.CAL['source']}")
+    from .cli import machine_warnings
+    machine_warnings(hw)
     total = sum(g.vram_total for g in hw.gpus)
     if hw.gpus and hw.vram_free < 0.6 * total:
         who = "Jan is running and may have a model loaded" if jan_running() else \

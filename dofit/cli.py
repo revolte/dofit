@@ -104,13 +104,28 @@ def gb(x):
     return f"{x / GiB:.2f} GB"
 
 
-def show_hw(hw):
+def machine_warnings(hw, indent="  "):
+    """Print what in the machine's current state makes models slower than planned."""
+    state = hardware.machine_state(hw)
+    msgs = hardware.speed_warnings(state)
+    diff = hardware.state_differs(planner.CAL.get("state") or {}, state)
+    if diff:
+        msgs.append("speed estimates may be off: " + "; ".join(diff)
+                    + " (run `dofit probe` again in the usual state)")
+    for m in msgs:
+        print(f"{indent}WARNING: {m}")
+    return msgs
+
+
+def show_hw(hw, warn=True):
     print(f"RAM: {gb(hw.ram_total)} total, {gb(hw.ram_available)} available | "
           f"CPU threads: {hw.cpu_threads}")
     for g in hw.gpus or []:
         print(f"GPU: {g.name} ({g.backend}) {gb(g.vram_free)} free / {gb(g.vram_total)}")
     if not hw.gpus:
         print("GPU: none detected (CPU-only plan)")
+    if warn and not getattr(hw, "manual", False):
+        machine_warnings(hw, indent="")
 
 
 def show_plan(path, hw, ctx, kv, label=None, p=None):

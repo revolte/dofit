@@ -218,6 +218,8 @@ def main(argv=None):
     if hw.gpus:
         free += f", GPU {gb(hw.vram_free)} free"
     print(f"machine: {free} | speed calibration: {planner.CAL['source']}")
+    from .cli import machine_warnings
+    machine_warnings(hw)
     total = sum(g.vram_total for g in hw.gpus)
     if hw.gpus and hw.vram_free < 0.6 * total:
         print(f"  WARNING: only {gb(hw.vram_free)} of {gb(total)} GPU memory is free: a model is "

@@ -58,6 +58,8 @@ def serve(server, model_path, ngl, threads, n_ctx=8192, port=8097):
             proc.wait()
 
 
+UNSTABLE = 0.15     # repeats differing more than this are not saved (Windows test: 25% while
+                    # the GPU was capped at 20 W; that calibration made every estimate 6x low)
 NOISE = []  # run-to-run variation of every measurement, for the stability check
 
 
@@ -211,6 +213,9 @@ def main(argv=None):
     ap.add_argument("--model", help="GGUF path or Ollama name (default: smallest local)")
     ap.add_argument("--server", help="path to llama-server (default: auto-detect)")
     ap.add_argument("--threads", type=int)
+    ap.add_argument("--save-anyway", action="store_true",
+                    help="save the results even if they varied a lot or the machine was in a "
+                         "power-saving state")
     ap.add_argument("--disk-file", help="a big model file of yours (>= 4 GB) for the random-read "
                     "test (default: the biggest one dofit finds)")
     a = ap.parse_args(argv)
@@ -224,11 +229,20 @@ def main(argv=None):
     L = p.n_layers
     print(f"Machine : {mid}")
     print(f"Model   : {p.name} ({gb(p.total_bytes)}) -> {path}")
+    state = hardware.machine_state(hw)
+    limits = hardware.speed_warnings(state)
+    for m in limits:
+        print(f"WARNING : {m}")
+    if limits and not a.save_anyway:
+        print("          Measuring anyway, but the results will not be saved: estimates would "
+              "assume this slower state. Fix it and run again (or add --save-anyway).")
     t_start = time.time()
     if not a.threads:   # hybrid CPUs: slow cores can hold the fast ones back
         threads = pick_threads(a.server, path, thread_candidates(hw))
     entry = {"time": time.strftime("%F %T"), "model": p.name, "threads": threads,
-             "best_threads": threads}
+             "best_threads": threads, "state": {k: state[k] for k in (
+                 "on_ac_power", "power_profile", "gpu_power_w", "gpu_default_power_w")
+                 if k in state}}
 
     if hw.gpus:
         # Two models of different size, both fully on the GPU: time per token is
@@ -315,11 +329,19 @@ def main(argv=None):
 
     noise = max(NOISE) if NOISE else 0.0
     entry["noise"] = noise
+    unstable = noise > UNSTABLE
     if noise > 0.10:
         print(f"WARNING : measurements varied up to {noise:.0%} between repeats; the machine "
-              "is busy or changing power state. Close heavy apps / plug in and re-run.")
+              "is busy or changing power state (power-saving mode, battery, heat). Close "
+              "heavy apps, plug in, choose the performance or balanced mode, and run again.")
     else:
         print(f"Stable  : repeats agreed within {noise:.0%}")
+    if (unstable or limits) and not a.save_anyway:
+        why = f"they varied up to {noise:.0%}" if unstable else "of the power state above"
+        print(f"NOT SAVED: these results are not reliable because {why}; the previous "
+              f"calibration (if any) stays. Add --save-anyway to keep them. "
+              f"({time.time() - t_start:.0f} s)")
+        return 1
     planner.save_calibration(mid, entry)
     print(f"Saved to {planner.CAL_PATH} ({time.time() - t_start:.0f} s)")
 
