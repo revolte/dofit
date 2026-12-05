@@ -1,7 +1,7 @@
 """dofit: figure out how to run a big GGUF model on the memory you have.
 
 Usage:
-  dofit plan  <model.gguf | ollama-name> [--ctx N] [--ram GB --vram GB]
+  dofit plan  <model.gguf | ollama-name | hf:repo[:QUANT]> [--ctx N] [--ram GB --vram GB]
   dofit ollama            # plan Ollama's models (--apply MODEL: tuned copy)
   dofit hw                # show detected hardware
   dofit probe             # measure this machine's speed (~70 s)
@@ -77,13 +77,27 @@ def local_models():
 
 
 def resolve(model_arg):
+    if model_arg.startswith("hf:"):
+        return model_arg
     if os.path.isfile(model_arg):
         return model_arg
     for name, path in local_models():
         if name == model_arg or name.split(":")[0] == model_arg:
             return path
     sys.exit(f"model not found: {model_arg} (give a .gguf path, an Ollama name, "
-             f"or use `dofit run hf:<repo>:<quant>` to download one)")
+             f"or a Hugging Face model as hf:<repo>:<quant>)")
+
+
+def hf_profile(spec):
+    """Profile of a Hugging Face model (hf:<repo>[:<quant>]) read from its remote header:
+    nothing is downloaded but the header (a few MB at most, cached)."""
+    from . import hf
+    try:
+        variant = hf.find_variant(spec[3:])
+        p, _ = hf.fetch_profile(variant)
+    except (ValueError, OSError) as e:
+        sys.exit(f"cannot use {spec}: {e}")
+    return p, f"hf:{variant.repo}:{variant.quant}"
 
 
 def gb(x):
@@ -99,8 +113,9 @@ def show_hw(hw):
         print("GPU: none detected (CPU-only plan)")
 
 
-def show_plan(path, hw, ctx, kv, label=None):
-    p = planner.profile(read_gguf(path))
+def show_plan(path, hw, ctx, kv, label=None, p=None):
+    if p is None:
+        p = planner.profile(read_gguf(path))
     best, _ = planner.make_plan(p, hw, n_ctx=ctx, kv_type=kv)
     moe = f", MoE {p.n_expert_used}/{p.n_expert} experts" if p.is_moe else ""
     print(f"\n=== {label or p.name}  [{p.arch}, {p.n_params_b:.1f}B params, "
@@ -119,7 +134,10 @@ def show_plan(path, hw, ctx, kv, label=None):
         print(f"  max ctx fully on GPU (q8_0 KV): {mc or 'does not fit'}")
     for n in best.notes:
         print(f"  note     : {n}")
-    print(f"  run      : {best.llama_args(path, hw.cpu_threads)}")
+    if path.startswith("hf:"):
+        print(f"  run      : dofit run {path}   (downloads {gb(p.total_bytes)}, then starts it)")
+    else:
+        print(f"  run      : {best.llama_args(path, hw.cpu_threads)}")
 
 
 SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama",
@@ -187,7 +205,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
     for name in ("plan",):
         sp = sub.add_parser(name, help=HELP[name])
-        sp.add_argument("model")
+        sp.add_argument("model", help="GGUF path, Ollama model name, or hf:<repo>[:<quant>]")
         sp.add_argument("--ctx", type=int, default=None, help="desired context length")
         sp.add_argument("--kv", choices=list(planner.KV_BYTES), default=None)
         sp.add_argument("--ram", type=float, help="plan for a machine with this RAM (GB)")
@@ -202,6 +220,10 @@ def main(argv=None):
         planner.load_calibration(hardware.machine_id(hw), hw)
         show_hw(hw)
         return 0
+    path = resolve(a.model)
+    p = None
+    if path.startswith("hf:"):
+        p, path = hf_profile(path)
     if a.ram:
         hw = hardware.manual(a.ram, a.vram)
     else:
@@ -211,7 +233,7 @@ def main(argv=None):
     print(f"Speed calibration: {planner.CAL['source']}"
           + ("" if planner.CAL["source"].startswith("probe") or a.ram
              else "  (run `dofit probe` for this machine)"))
-    show_plan(resolve(a.model), hw, a.ctx, a.kv)
+    show_plan(path, hw, a.ctx, a.kv, p=p)
     return 0
 
 

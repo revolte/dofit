@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -196,7 +197,13 @@ def search_repos(search=None, limit=20):
 def find_variant(spec):
     """'user/repo:QUANT' (or 'user/repo' -> Q4_K_M or the closest) to a Variant."""
     repo, _, quant = spec.partition(":")
-    variants = list_variants(repo)
+    try:
+        variants = list_variants(repo)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 404):    # Hugging Face answers 401 for a repo that does not exist
+            raise ValueError(f"no model {repo} on Hugging Face (check the name; private "
+                             f"or gated models are not supported)") from None
+        raise
     if not variants:
         raise ValueError(f"no GGUF model files in {repo}")
     if not quant:
