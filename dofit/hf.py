@@ -275,6 +275,8 @@ def _fmt_time(sec):
 
 
 RETRIES = 5        # in a row without progress; any progress resets the count
+STALL_WINDOW = 60  # seconds
+SLOW_BYTES_S = 200e3
 
 
 def download(variant, out=None, chunk=1 << 20):
@@ -298,7 +300,7 @@ def download(variant, out=None, chunk=1 << 20):
         dest = os.path.join(MODELS, *variant.repo.split("/"), *path.split("/"))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         part = dest + ".part"
-        got, tries = 0, 0
+        got, tries, best_rate = 0, 0, 0.0
         while True:
             pos = os.path.getsize(part) if os.path.exists(part) else 0
             if pos > size:
@@ -313,6 +315,7 @@ def download(variant, out=None, chunk=1 << 20):
                         pos = 0              # server sent the whole file: start over
                     with open(part, "ab" if pos else "wb") as f:
                         got = pos
+                        win_t, win_got = time.time(), got
                         while True:
                             buf = r.read(chunk)
                             if not buf:
@@ -321,6 +324,15 @@ def download(variant, out=None, chunk=1 << 20):
                             got += len(buf)
                             fetched += len(buf)
                             now = time.time()
+                            if now - win_t >= STALL_WINDOW:
+                                # A connection can get stuck on a slow route while a new one
+                                # is fast (seen: 50 KB/s vs 2 MB/s): reconnect when the last
+                                # minute ran at a tenth of this run's best minute.
+                                rate_now = (got - win_got) / (now - win_t)
+                                best_rate = max(best_rate, rate_now)
+                                win_t, win_got = now, got
+                                if rate_now < min(SLOW_BYTES_S, best_rate / 10):
+                                    raise TimeoutError(f"slowed to {rate_now / 1e3:.0f} KB/s")
                             if now - last >= 0.5 or got == size:
                                 last = now
                                 cur = done + got

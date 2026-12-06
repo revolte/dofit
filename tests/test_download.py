@@ -119,5 +119,29 @@ class Download(unittest.TestCase):
         sleep.assert_not_called()
 
 
+    def test_reconnects_when_a_connection_slows_to_a_crawl(self):
+        clock = [1000.0]
+        calls = []
+
+        class Slows(FakeResponse):
+            def read(self, n=-1):
+                clock[0] += 0.01 if self.tell() < 5000 else 30   # then 34 B/s
+                return super().read(n)
+
+        def route(req, timeout=None):
+            calls.append(req.get_header("Range"))
+            return Slows(DATA, 200) if len(calls) == 1 else fake_urlopen(req)
+
+        out = io.StringIO()
+        with mock.patch("urllib.request.urlopen", side_effect=route), \
+                mock.patch("time.time", side_effect=lambda: clock[0]), \
+                mock.patch("time.sleep"), mock.patch.object(hf, "STALL_WINDOW", 0.045):
+            path = hf.download(self.v, out=out, chunk=1024)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), DATA)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("slowed to", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
