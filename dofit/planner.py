@@ -521,6 +521,8 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
         strategy = "full GPU"
     elif p.is_moe and ngl == slots:
         strategy = f"MoE: all layers on GPU, experts of {k} layers in RAM"
+    elif p.is_moe and k > 0:
+        strategy = f"MoE: {ngl}/{slots} layers on GPU, experts of {k} layers in RAM"
     else:
         strategy = f"partial GPU offload ({ngl}/{slots} slots on GPU)"
     b["ram_working_set"] = int(ram_need)
@@ -563,8 +565,13 @@ def make_plan(p, hw, n_ctx=None, kv_type=None, vram_reserve=None, **bw):
                     break
 
     def score(c):
-        # The speed model already charges disk reads for streamed weights.
-        return (c.disk_streaming, -c.est_tok_s / KV_PENALTY[c.kv_type])
+        # The speed model already charges disk reads for streamed weights. Speed is judged over
+        # a chat, not only its first token: the average of the start and DEPTH_LONG tokens in.
+        # Layouts that run attention on the CPU look as fast at the start and then fall behind
+        # (Qwen3-Coder-30B-A3B Q6_K, 8 GB GPU: 15 layers on GPU 20.7 -> 18.9 tok/s, experts in
+        # RAM 20.2 -> 19.9 tok/s with 4x bigger prompt batches).
+        speed = (c.est_tok_s + (c.est_tok_s_long or c.est_tok_s)) / 2
+        return (c.disk_streaming, -speed / KV_PENALTY[c.kv_type])
 
     candidates.sort(key=score)
     best = candidates[0]
