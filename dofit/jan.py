@@ -193,6 +193,20 @@ def add_model(data, gguf_path):
     return mid
 
 
+def write_settings(yml, new):
+    """Write settings into a model.yml, keeping the first backup (for --undo)."""
+    bak = os.path.join(os.path.dirname(yml), BACKUP)
+    old_bak = os.path.join(os.path.dirname(yml), OLD_BACKUP)
+    if os.path.exists(old_bak) and not os.path.exists(bak):
+        os.replace(old_bak, bak)         # keep the oldest settings, under the new name
+    if not os.path.exists(bak):
+        shutil.copyfile(yml, bak)
+    with open(yml, encoding="utf-8") as f:
+        text = f.read()
+    with open(yml, "w", encoding="utf-8") as f:
+        f.write(update_yml(text, new))
+
+
 def jan_running():
     import subprocess
     try:
@@ -331,16 +345,7 @@ def main(argv=None):
         print(f"  Jan now : {_fmt(jan_now) or 'defaults (fit off, all layers on GPU, batch 512, MTP off)'}")
         print(f"  dofit: {_fmt({k: v for k, v in new.items() if v is not None})}")
         if a.apply:
-            bak = os.path.join(os.path.dirname(yml), BACKUP)
-            old_bak = os.path.join(os.path.dirname(yml), OLD_BACKUP)
-            if os.path.exists(old_bak) and not os.path.exists(bak):
-                os.replace(old_bak, bak)         # keep the oldest settings, under the new name
-            if not os.path.exists(bak):
-                shutil.copyfile(yml, bak)
-            with open(yml, encoding="utf-8") as f:
-                text = f.read()
-            with open(yml, "w", encoding="utf-8") as f:
-                f.write(update_yml(text, new))
+            write_settings(yml, new)
             print(f"  written to {yml} (old settings: {BACKUP})")
     if a.apply:
         if global_fit_on(data):

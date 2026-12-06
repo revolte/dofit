@@ -137,6 +137,22 @@ def update_config(cfg, changes):
     return cfg
 
 
+def write_config(path, cfg, new):
+    """Write load fields into a model's settings file, keeping the first backup (for --undo)."""
+    bak = path + BACKUP_SUFFIX
+    if not os.path.exists(bak):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path):
+            shutil.copyfile(path, bak)
+        else:
+            with open(bak, "w", encoding="utf-8") as f:
+                f.write(NO_FILE)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(update_config(cfg, new), f, indent=2)
+    os.replace(tmp, path)
+
+
 def lms_running():
     import subprocess
     try:
@@ -253,18 +269,7 @@ def main(argv=None):
         print(f"  dofit: context {plan.n_ctx}, 1 slot, flash attention, batch {plan.n_ubatch}"
               + (f", KV {plan.kv_type}" if plan.kv_type != "f16" else "") + f", llama.cpp {args}")
         if a.apply:
-            bak = path + BACKUP_SUFFIX
-            if not os.path.exists(bak):
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                if os.path.exists(path):
-                    shutil.copyfile(path, bak)
-                else:
-                    with open(bak, "w", encoding="utf-8") as f:
-                        f.write(NO_FILE)
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(update_config(cfg, new), f, indent=2)
-            os.replace(tmp, path)
+            write_config(path, cfg, new)
             print(f"  written to {path}")
     if a.apply:
         _reload_hint()

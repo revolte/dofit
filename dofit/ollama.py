@@ -78,6 +78,49 @@ def settings_for(p, plan, n_ctx):
     return params
 
 
+def plan_copy(path, hw, ctx=None):
+    """(profile, context, plan, parameters) for the tuned copy of the model in `path`."""
+    p = planner.profile(read_gguf(path))
+    n_ctx, plan = choose_context(p, hw, FIT_RESERVE_MIB * MiB, ctx)
+    return p, n_ctx, plan, settings_for(p, plan, n_ctx)
+
+
+def create_copy(model, params):
+    """Create (or update) MODEL's tuned copy; it shares the model file."""
+    api("/api/create", {"model": copy_name(model), "from": model, "parameters": params,
+                        "stream": False})
+
+
+def is_copy(name):
+    base, _, tag = name.partition(":")
+    return tag == "dofit" or tag.endswith("-dofit")
+
+
+def copy_params(name):
+    """The parameters an existing copy has ({} if there is none)."""
+    try:
+        text = api("/api/show", {"model": name}).get("parameters", "")
+    except (urllib.error.URLError, OSError):
+        return {}
+    out = {}
+    for line in text.splitlines():
+        k, _, v = line.strip().partition(" ")
+        if k in ("num_ctx", "num_batch"):
+            try:
+                out[k] = int(v.strip())
+            except ValueError:
+                pass
+    return out
+
+
+def running():
+    try:
+        api("/api/version", timeout=3)
+        return True
+    except (urllib.error.URLError, OSError):
+        return False
+
+
 def main(argv=None):
     from .cli import app_header, gb, ollama_models, show_hw, show_plan
     ap = argparse.ArgumentParser(prog="dofit ollama", description=__doc__.split("\n\n")[0],
@@ -160,17 +203,14 @@ def main(argv=None):
               f"(in Ollama?). Stop it first (`ollama stop {a.model}`) so the plan sees the whole "
               f"GPU, then run this again.", file=sys.stderr)
         return 1
-    p = planner.profile(read_gguf(path))
-    n_ctx, plan = choose_context(p, hw, FIT_RESERVE_MIB * MiB, a.ctx)
-    params = settings_for(p, plan, n_ctx)
+    p, n_ctx, plan, params = plan_copy(path, hw, a.ctx)
     print(f"{a.model}  ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     print(f"  expected : ~{plan.est_tok_s:.0f} tok/s at the start of a chat "
           f"(Ollama places the model itself, with llama.cpp's fit)")
     print(f"  settings : " + ", ".join(f"{k} {v}" for k, v in params.items())
           + f"   (Ollama's defaults: num_ctx 4096 on most GPUs, num_batch 512)")
     try:
-        api("/api/create", {"model": target, "from": a.model, "parameters": params,
-                            "stream": False})
+        create_copy(a.model, params)
     except urllib.error.HTTPError as e:
         print(f"Ollama refused to create {target}: {e.read().decode()[:300]}", file=sys.stderr)
         return 1

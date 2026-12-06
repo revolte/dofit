@@ -10,6 +10,7 @@ Usage:
   dofit bench <model>     # predicted vs measured, for developers
   dofit jan               # use dofit's plan in the Jan app
   dofit lmstudio          # use dofit's plan in LM Studio
+  dofit setup             # all of the above at once, after one yes
 """
 import argparse
 import json
@@ -168,7 +169,7 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
 
 
 SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama",
-            "lmstudio": "lmstudio"}
+            "lmstudio": "lmstudio", "setup": "setup"}
 HELP = {"plan": "show the best way to run one model on this (or another) machine",
         "ollama": "plan Ollama's models; --apply MODEL gives Ollama a tuned copy",
         "hw": "show detected hardware",
@@ -177,7 +178,8 @@ HELP = {"plan": "show the best way to run one model on this (or another) machine
         "probe": "measure this machine's speed once (~70 s) for better estimates",
         "bench": "measure a plan against llama-server (for developers)",
         "jan": "write dofit's plan into the Jan app's model settings (jan.ai)",
-        "lmstudio": "write dofit's plan into LM Studio's model load settings (lmstudio.ai)"}
+        "lmstudio": "write dofit's plan into LM Studio's model load settings (lmstudio.ai)",
+        "setup": "tune every model in Jan, Ollama and LM Studio at once"}
 
 
 def migrate_old_dirs():
