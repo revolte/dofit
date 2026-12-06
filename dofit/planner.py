@@ -47,12 +47,25 @@ DEFAULT_DISK_BW = 2e9
 DISK_RAND_SHARE = 0.47   # random/sequential on that NVMe; used until `probe` measures it
 
 
+def cpu_layer_cost():
+    """Seconds per token for each layer computed on the CPU (this machine's, once probed)."""
+    v = CAL.get("cpu_layer_s")
+    return CPU_LAYER_OVERHEAD if v is None else v
+
+
+def moe_cpu_layer_cost():
+    """Seconds per token for each MoE layer whose experts run on the CPU (routing, many small
+    matrix products, and the GPU->CPU->GPU hand-off when the rest of the layer is on the GPU)."""
+    v = CAL.get("moe_cpu_layer_s")
+    return MOE_CPU_LAYER_OVERHEAD if v is None else v
+
+
 def disk_rand_bw():
     return CAL.get("disk_rand_bw") or CAL["disk_bw"] * DISK_RAND_SHARE
-# Per-layer costs, fitted on all speed measurements in tests/data/measured.json (two laptops:
-# 6 GB RTX 4050 + hybrid CPU, and RTX 2000 Ada 8 GB + 6 threads); they differ per machine
-# (fitted alone: 0.33 / 0.52 ms on the first, ~0.6 / ~0.32 ms on the second).
-CPU_LAYER_OVERHEAD = 0.65e-3  # thread sync per layer computed on CPU
+# Per-layer costs. `dofit probe` measures both on each machine (they differ up to 2x between
+# laptops); these defaults are fitted on all speed measurements in tests/data/measured.json
+# (two laptops) and keep every case inside the test bands.
+CPU_LAYER_OVERHEAD = 0.50e-3  # thread sync per layer computed on CPU
 # Active speed calibration. Defaults = the reference machine above; replaced by
 # load_calibration() with numbers measured by `dofit probe` on this machine.
 CAL = {"gpu_bw": DEFAULT_GPU_BW, "cpu_bw": DEFAULT_CPU_BW, "disk_bw": DEFAULT_DISK_BW,
@@ -61,6 +74,8 @@ CAL = {"gpu_bw": DEFAULT_GPU_BW, "cpu_bw": DEFAULT_CPU_BW, "disk_bw": DEFAULT_DI
        # CPU attention processes the KV cache far slower than it reads weights
        # (measured ~11 GB/s vs ~65 GB/s): long chats slow CPU layers down a lot.
        "cpu_attn_bw": 11e9,
+       # per-layer costs (s); None = the constants below, fitted on two laptops
+       "cpu_layer_s": None, "moe_cpu_layer_s": None,   # probe measures the first
        "source": "default (reference laptop)"}
 GPU_SPREAD = 0.05  # GPU-only predictions measured within ~5%
 
@@ -85,7 +100,8 @@ def load_calibration(machine_id, hw=None):
         entry = None
     if entry:
         CAL.update({k: entry[k] for k in ("gpu_bw", "cpu_bw", "disk_bw", "disk_rand_bw",
-                                          "token_overhead", "cpu_spread", "cpu_attn_bw")
+                                          "token_overhead", "cpu_spread", "cpu_attn_bw",
+                                          "cpu_layer_s", "moe_cpu_layer_s")
                     if entry.get(k) is not None})
         CAL["source"] = f"probe {entry.get('time', '')}"
         CAL["state"] = entry.get("state") or {}
@@ -144,8 +160,10 @@ def save_calibration(machine_id, entry):
         json.dump(data, f, indent=2)
 
 
-# MoE with experts in RAM (see CPU_LAYER_OVERHEAD for how it was fitted):
-MOE_CPU_LAYER_OVERHEAD = 0.44e-3  # GPU->CPU->GPU hand-off per layer with CPU experts
+# Each MoE layer whose experts run on the CPU, on top of the bytes it reads (see
+# CPU_LAYER_OVERHEAD for how it was fitted). Measured on the P16v: whole MoE layers on the
+# CPU cost ~0.6 ms each, dense ones ~0.2 ms, so the experts are most of it.
+MOE_CPU_LAYER_OVERHEAD = 0.32e-3
 MOE_WORKING_SET = 0.5             # share of CPU expert bytes actually touched (mmap)
 # When the experts do not fit in RAM, routing over many tokens touches nearly all of
 # them (8 of 256 per token: ~96% touched after 100 tokens), but unevenly: hot experts
@@ -493,9 +511,10 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
     else:
         c_read += p.output_bytes
     t = token_overhead + g_read / gpu_bw
-    t += (len(cpu_layers) + (0 if out_on_gpu else 1)) * CPU_LAYER_OVERHEAD
+    t += (len(cpu_layers) + (0 if out_on_gpu else 1)) * cpu_layer_cost()
     if p.is_moe:
-        t += sum(1 for i in gpu_layers if exp_cpu(i)) * MOE_CPU_LAYER_OVERHEAD
+        # experts computed on the CPU: in RAM-expert layers on the GPU and in CPU layers alike
+        t += (sum(1 for i in gpu_layers if exp_cpu(i)) + len(cpu_layers)) * moe_cpu_layer_cost()
     if c_read:
         if p.is_moe and ram_total > ram_free:
             # Experts beyond free RAM: share of expert reads that miss the page cache

@@ -8,7 +8,11 @@ everything a real chat pays for: sampling, HTTP, kernel launches.
   GPU: generate with a short context, then with a ~5500-token context on the same
        server. The extra KV-cache bytes read per token / extra time = real GPU
        bandwidth; what remains at short context = fixed per-token overhead.
-  CPU: generate with -ngl 0 -> CPU bandwidth (per-layer sync cost kept fixed).
+  CPU: two small dense models, each CPU-only and half on the GPU -> CPU bandwidth per
+       model and the fixed cost of each layer computed on the CPU (shared).
+       The cost of MoE experts on the CPU is not probed: it differs ~3x between MoE models
+       (0.15 ms per layer for Qwen3-30B-A3B, 0.48 ms for Qwen3.6-35B-A3B on the same laptop),
+       so the planner keeps one value fitted on all measurements.
   Disk: sequential read of a 1 GiB scratch file after evicting it from cache.
 """
 import argparse
@@ -29,9 +33,11 @@ N_GEN = 64
 
 
 @contextlib.contextmanager
-def serve(server, model_path, ngl, threads, n_ctx=8192, port=8097):
+def serve(server, model_path, ngl, threads, n_ctx=8192, port=8097, n_cpu_moe=0):
     args = [server, "-m", model_path, "-c", str(n_ctx), "-ngl", str(ngl), "-fa", "on",
             "-np", "1", "-t", str(threads), "--port", str(port)]
+    if n_cpu_moe:
+        args += ["--n-cpu-moe", str(n_cpu_moe)]
     if _supports(server, "--fit"):
         args += ["--fit", "off"]
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -233,6 +239,66 @@ def disk_only(mid, a, hint=""):
     return 0
 
 
+def distinct_dense(path, p):
+    """Local dense models under 6 GiB clearly heavier per layer than `p` (other copies of the
+    same model, e.g. one in Ollama and one in dofit's folder, do not count), lightest first."""
+    per_layer = p.total_bytes / p.n_layers
+    out = [(b, q) for _, b, q in local_dense_models()
+           if b != path and q.total_bytes < 6 * 1024**3
+           and q.total_bytes / q.n_layers > 1.8 * per_layer]
+    return out
+
+
+def cpu_terms(q, hw, ngl, depth, entry, overhead, attn_bw):
+    """For one run: (seconds that do not depend on the CPU fit, layers on the CPU, bytes the
+    CPU reads per token)."""
+    slots = q.n_slots
+    start = slots - ngl
+    gpu_layers = [i for i in range(q.n_layers) if i >= start]
+    cpu_layers = [i for i in range(q.n_layers) if i < start]
+    b = planner.evaluate(q, hw, ngl, 0, 2048, "f16", depth=depth).breakdown
+    gpu_bw = entry.get("gpu_bw", planner.CAL["gpu_bw"])
+    fixed = (overhead + (b["read_gpu"] + planner.kv_bytes(q, depth, "f16", gpu_layers)) / gpu_bw
+             + planner.kv_bytes(q, depth, "f16", cpu_layers) / attn_bw)
+    n_cpu = len(cpu_layers) + (0 if ngl >= 1 else 1)
+    return fixed, n_cpu, b["read_cpu"]
+
+
+def fit_cpu(rows, n_models):
+    """rows: (model, fixed s, CPU layers, CPU bytes, measured s). Fits one per-layer cost
+    shared by all models and one bandwidth per model (relative least squares).
+    Returns (per-layer s, [bandwidth per model], fitted?). When the runs cannot separate the
+    two, the default cost is used, capped so it explains at most half of any run's CPU time."""
+    rows = [r for r in rows if r[4] - r[1] > 0]
+
+    def bandwidths(x):
+        bws, err = [], 0.0
+        for m in range(n_models):
+            mine = [r for r in rows if r[0] == m]
+            # minimise sum(((n x + R u) / y - 1)^2) over u, y = measured - fixed
+            num = sum(r[3] / (r[4] - r[1]) * (1 - r[2] * x / (r[4] - r[1])) for r in mine)
+            den = sum((r[3] / (r[4] - r[1])) ** 2 for r in mine) or 1.0
+            u = max(1e-15, num / den)
+            bws.append(1 / u)
+            err += sum(((r[2] * x + r[3] * u) / (r[4] - r[1]) - 1) ** 2 for r in mine)
+        return bws, err
+
+    def fallback():
+        x = min([planner.cpu_layer_cost()]
+                + [0.5 * (r[4] - r[1]) / r[2] for r in rows if r[2]])
+        return x, bandwidths(x)[0], False
+
+    # Separable only from runs with a different share of CPU layers to CPU bytes: CPU-only
+    # and half-GPU runs (the output layer moves to the GPU), best with two models.
+    if not any(sum(1 for r in rows if r[0] == m) >= 2 for m in range(n_models)):
+        return fallback()
+    best = min((bandwidths(k * 1e-5)[1], k * 1e-5) for k in range(0, 201))
+    bws = bandwidths(best[1])[0]
+    if not 0 < best[1] < 2e-3 or not all(5e9 < b < 500e9 for b in bws):
+        return fallback()
+    return best[1], bws, True
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="dofit probe")
     ap.add_argument("--model", help="GGUF path or Ollama name (default: smallest local)")
@@ -311,12 +377,13 @@ def main(argv=None):
         overhead = 2e-3  # sampling + HTTP only; no kernel launches
         entry["token_overhead"] = overhead
 
-    # CPU decode speed per byte differs between architectures (measured 48 vs 66
-    # GB/s for two 4B models), so probe two models and keep the spread.
-    cpu_models = [(path, p)] + [(b, q) for _, b, q in local_dense_models()
-                                if b != path and q.total_bytes < 6 * 1024**3][:1]
-    bws, raw = [], {}
+    # CPU decode speed per byte differs between models (quantization, architecture), and each
+    # layer on the CPU adds a fixed cost (thread sync, the hand-over from the GPU). Two models
+    # of different layer weight, each CPU-only and half on the GPU, separate the two.
+    cpu_models = [(path, p)] + [(b, q) for b, q in distinct_dense(path, p)][-1:]
+    vram = max(0, hw.vram_free - planner.GPU_RESERVE) if hw.gpus else 0
     attn_bw = planner.CAL["cpu_attn_bw"]
+    runs = []        # (model index, ngl, measured s/token, depth)
     for i, (mpath, q) in enumerate(cpu_models):
         with serve(a.server, mpath, 0, threads) as url:
             # chat-shaped request (~100-token prompt, 128 tokens out): a 9-token
@@ -324,27 +391,39 @@ def main(argv=None):
             t_cpu, n_short = gen(url, PROMPT, n=128, repeats=2)
             if i == 0:  # CPU attention speed from a second, deeper run
                 t_deep, n_deep = gen(url, LONG_PROMPT, n=32, repeats=2)
-        kvq = lambda d: planner.kv_bytes(q, d, "f16", range(q.n_layers))
+        runs.append((i, 0, t_cpu, n_short + 64))
         if i == 0:
+            kvq = lambda d: planner.kv_bytes(q, d, "f16", range(q.n_layers))
             d_kv = kvq(n_deep + 16) - kvq(n_short + 64)
             if t_deep > t_cpu and d_kv > 0:
                 attn_bw = d_kv / (t_deep - t_cpu)
             entry["cpu_attn_bw"] = attn_bw
             print(f"CPU     : attention {1/t_cpu:.1f} -> {1/t_deep:.1f} tok/s from {n_short} "
                   f"to {n_deep} ctx -> KV processed at {attn_bw/1e9:.1f} GB/s")
-        c_read = planner.evaluate(q, hw, 0, 0, 8192, "f16").breakdown["read_cpu"]
-        sync = (q.n_layers + 1) * planner.CPU_LAYER_OVERHEAD
-        t_weights = t_cpu - overhead - sync - kvq(n_short + 64) / attn_bw
-        bw = c_read / max(1e-6, t_weights)
-        bws.append(bw)
-        raw[q.name] = {"tok_s": 1 / t_cpu, "bw": bw}
-        print(f"CPU     : {q.name}: {1/t_cpu:.1f} tok/s -> {bw/1e9:.1f} GB/s effective")
+        print(f"CPU     : {q.name}, CPU only: {1/t_cpu:.1f} tok/s")
+        half = q.n_slots // 2
+        if hw.gpus and planner.evaluate(q, hw, half, 0, 2048, "f16").gpu_bytes <= vram:
+            with serve(a.server, mpath, half, threads, n_ctx=2048) as url:
+                t_half, n_half = gen(url, PROMPT, n=128, repeats=2)
+            runs.append((i, half, t_half, n_half + 64))
+            print(f"CPU     : {q.name}, {q.n_slots - half} of {q.n_slots} layers on the CPU: "
+                  f"{1/t_half:.1f} tok/s")
+    models = [q for _, q in cpu_models]
+    rows = [(i, *cpu_terms(models[i], hw, ngl, depth, entry, overhead, attn_bw), t)
+            for i, ngl, t, depth in runs]
+    layer_s, bws, fitted = fit_cpu(rows, len(models))
+    entry["cpu_layer_s"] = layer_s       # always: the bandwidths were derived with it
+    if not fitted:
+        print(f"          the per-layer cost could not be separated from the bandwidth here "
+              f"(a second small model helps, e.g. `dofit run hf:Qwen/Qwen3-4B-GGUF:Q4_K_M`); "
+              f"assumed {layer_s*1e3:.2f} ms")
     cpu_bw = (bws[0] * bws[-1]) ** 0.5  # geometric mean
     spread = max(bws) / min(bws) - 1
-    entry.update(cpu_bw=cpu_bw, cpu_spread=spread, cpu_raw=raw)
-    if len(bws) > 1:
-        print(f"          -> using {cpu_bw/1e9:.1f} GB/s, model-to-model spread "
-              f"{spread:.0%}")
+    entry.update(cpu_bw=cpu_bw, cpu_spread=spread,
+                 cpu_raw={q.name: {"bw": bw} for q, bw in zip(models, bws)})
+    print(f"          -> {cpu_bw/1e9:.1f} GB/s"
+          + (f" (model-to-model spread {spread:.0%})" if len(bws) > 1 else "")
+          + f", {layer_s*1e3:.2f} ms per layer on the CPU")
 
     disk_bw, disk_rand_bw = disk_read_bw(os.path.normpath(os.path.expanduser("~/.cache/dofit")),
                                          big_file=random_read_file(
