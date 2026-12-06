@@ -198,9 +198,32 @@ def search_repos(search=None, limit=20):
     return [m["id"] for m in _get_json("/api/models", params)]
 
 
+def resolve_repo(name):
+    """'Qwen3-4B-GGUF' (no uploader) -> 'Qwen/Qwen3-4B-GGUF': the repo with exactly that name
+    from the best-known source (the model's maker, then known quantizers, then the most
+    downloaded). Says which one it took."""
+    from .recommend import source               # recommend imports hf: import here
+    found = search_repos(name, 50)
+    exact = [r for r in found if r.split("/")[-1].lower() == name.lower()]
+    if not exact:
+        close = [r for r in found if name.lower() in r.lower()][:5]
+        raise ValueError(f"no repo called {name} on Hugging Face; give it with its uploader, "
+                         f"e.g. hf:Qwen/Qwen3-4B-GGUF:Q4_K_M"
+                         + (f". Similar: {', '.join(close)}" if close else ""))
+    tier = {"official": 0, "trusted": 1, "other": 2, "modified": 3}
+    exact.sort(key=lambda r: tier[source(r)])            # stable: keeps download order
+    others = [r for r in exact[1:4]]
+    print(f"{name} -> {exact[0]}" + (f" (also: {', '.join(others)})" if others else ""),
+          file=sys.stderr)
+    return exact[0]
+
+
 def find_variant(spec):
-    """'user/repo:QUANT' (or 'user/repo' -> Q4_K_M or the closest) to a Variant."""
+    """'user/repo:QUANT' (or 'user/repo' -> Q4_K_M or the closest) to a Variant. Without the
+    uploader ('repo:QUANT') the best-known repo of that name is used."""
     repo, _, quant = spec.partition(":")
+    if "/" not in repo:
+        repo = resolve_repo(repo)
     try:
         variants = list_variants(repo)
     except urllib.error.HTTPError as e:

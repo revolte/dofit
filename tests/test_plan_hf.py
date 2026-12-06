@@ -33,3 +33,18 @@ class PlanHf(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShortNames(unittest.TestCase):
+    def test_missing_uploader_takes_the_best_known_source(self):
+        found = ["someone/Qwen3-4B-GGUF-abliterated", "MaziyarPanahi/Qwen3-4B-GGUF",
+                 "unsloth/Qwen3-4B-GGUF", "Qwen/Qwen3-4B-GGUF"]
+        with mock.patch.object(hf, "search_repos", return_value=found), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(hf.resolve_repo("Qwen3-4B-GGUF"), "Qwen/Qwen3-4B-GGUF")
+        self.assertIn("also: unsloth/Qwen3-4B-GGUF", err.getvalue())
+
+    def test_unknown_short_name_suggests_close_ones(self):
+        with mock.patch.object(hf, "search_repos", return_value=["a/Qwen3-4B-GGUF-x"]):
+            with self.assertRaisesRegex(ValueError, "Similar: a/Qwen3-4B-GGUF-x"):
+                hf.resolve_repo("Qwen3-4B")
