@@ -274,6 +274,9 @@ def _fmt_time(sec):
     return f"{sec // 3600}h{sec % 3600 // 60:02d}m" if sec >= 3600 else f"{sec // 60}m{sec % 60:02d}s"
 
 
+RETRIES = 5        # in a row without progress; any progress resets the count
+
+
 def download(variant, out=None, chunk=1 << 20):
     """Download every file of a variant (resuming a partial download) with progress;
     returns the local path of the first file. Files already on disk are reused."""
@@ -295,36 +298,59 @@ def download(variant, out=None, chunk=1 << 20):
         dest = os.path.join(MODELS, *variant.repo.split("/"), *path.split("/"))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         part = dest + ".part"
-        pos = os.path.getsize(part) if os.path.exists(part) else 0
-        if pos > size:
-            pos = 0
-        req = urllib.request.Request(_url(variant.repo, path),
-                                     headers={**headers, "Range": f"bytes={pos}-"} if pos else headers)
-        with urllib.request.urlopen(req, timeout=60) as r:
-            if pos and r.status != 206:
-                pos = 0              # server sent the whole file: start over
-            with open(part, "ab" if pos else "wb") as f:
-                got = pos
-                while True:
-                    buf = r.read(chunk)
-                    if not buf:
-                        break
-                    f.write(buf)
-                    got += len(buf)
-                    fetched += len(buf)
-                    now = time.time()
-                    if now - last >= 0.5 or got == size:
-                        last = now
-                        cur = done + got
-                        rate = fetched / max(0.1, now - t0)
-                        left = (total - cur) / rate if rate > 0 else 0
-                        out.write(f"\r  downloading {cur / 1e9:.2f} / {total / 1e9:.2f} GB "
-                                  f"({cur * 100 // max(1, total)}%), {rate / 1e6:.0f} MB/s, "
-                                  f"{_fmt_time(left)} left   ")
-                        out.flush()
-        if got != size:
-            raise OSError(f"download of {path} stopped at {got} of {size} bytes; "
-                          f"run the same command again to resume")
+        got, tries = 0, 0
+        while True:
+            pos = os.path.getsize(part) if os.path.exists(part) else 0
+            if pos > size:
+                pos = 0
+            before = pos
+            try:
+                req = urllib.request.Request(
+                    _url(variant.repo, path),
+                    headers={**headers, "Range": f"bytes={pos}-"} if pos else headers)
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    if pos and r.status != 206:
+                        pos = 0              # server sent the whole file: start over
+                    with open(part, "ab" if pos else "wb") as f:
+                        got = pos
+                        while True:
+                            buf = r.read(chunk)
+                            if not buf:
+                                break
+                            f.write(buf)
+                            got += len(buf)
+                            fetched += len(buf)
+                            now = time.time()
+                            if now - last >= 0.5 or got == size:
+                                last = now
+                                cur = done + got
+                                rate = fetched / max(0.1, now - t0)
+                                left = (total - cur) / rate if rate > 0 else 0
+                                out.write(f"\r  downloading {cur / 1e9:.2f} / {total / 1e9:.2f} GB "
+                                          f"({cur * 100 // max(1, total)}%), {rate / 1e6:.0f} MB/s, "
+                                          f"{_fmt_time(left)} left   ")
+                                out.flush()
+                err = None
+            except urllib.error.HTTPError as e:
+                if e.code < 500 and e.code != 429:
+                    raise                    # 401/403/404: retrying will not help
+                err = f"server error {e.code}"
+            except OSError as e:             # dropped connection, timeout, network down
+                err = str(e) or type(e).__name__
+                got = os.path.getsize(part) if os.path.exists(part) else 0
+            if got == size:
+                break
+            # A connection that made progress gets a fresh set of retries.
+            tries = 0 if got > before else tries + 1
+            if tries > RETRIES:
+                raise OSError(f"download of {path} stopped at {got} of {size} bytes"
+                              + (f" ({err})" if err else "")
+                              + "; run the same command again to resume")
+            wait = min(60, 5 * 2 ** tries)
+            out.write(f"\r  connection lost at {(done + got) / 1e9:.2f} GB"
+                      + (f" ({err[:60]})" if err else "") + f"; resuming in {wait} s ...   ")
+            out.flush()
+            time.sleep(wait)
         os.replace(part, dest)
         done += size
         first = first or dest
