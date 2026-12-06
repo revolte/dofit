@@ -22,3 +22,19 @@ planner picks B (predicted 27.7 -> 26.7 tok/s).
 Note: a first attempt failed with out-of-memory because the layouts were computed from the
 unfinished download (.part); from the complete file the planner's GPU estimate for A (9.32 GB
 of weights) was above llama.cpp's actual 8.88 GB, i.e. on the safe side.
+
+## Per-machine per-layer cost (`dofit probe`, later the same evening)
+
+Two small dense models (Qwen3 0.6B Q8_0, Qwen3-4B Q4_K_M), each CPU-only and half on the GPU,
+fit one shared cost per CPU layer and one bandwidth per model within ~2%: on the P16v
+0.11-0.21 ms per layer (not 0.6 ms) and 38-44 GB/s. The ~0.6 ms per CPU layer of layout A is
+mostly the MoE experts, so the planner now charges the expert cost to every MoE layer with
+experts on the CPU, whole layer on the CPU or not.
+
+The expert cost is not probed: on the same laptop it is ~0.15 ms per layer for
+Qwen3-30B-A3B and 0.48 ms for Qwen3.6-35B-A3B (256 experts + shared expert), so one MoE model
+would mislead the plans of others. Default 0.32 ms (fitted on all measurements).
+
+With the final probe (GPU at its full 35 W; a run while the laptop held the GPU at 25 W after
+an hour of benchmarks was correctly refused): A predicted 22.1 / 20.7 vs 23.4 / 17.8
+measured (-5% / +16%), B 26.9 / 26.4 vs 31.1 / 27.5 (-14% / -4%); B is picked.
