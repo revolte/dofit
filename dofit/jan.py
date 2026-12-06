@@ -134,11 +134,22 @@ def jan_settings(plan, p, mtp):
     return s
 
 
-def plan_model(path, hw, ctx, kv, mtp_mode, reserve):
+def _int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def plan_model(path, hw, ctx, kv, mtp_mode, reserve, current=None):
+    """Profile, plan and MTP choice for one model. ctx None: the largest context that stays
+    fast (planner.pick_context), or the app's `current` one if larger and it fits."""
     from .run import launch_plan          # run imports cli/bench; keep `jan` light to import
     p = planner.profile(read_gguf(path))
     mtp = mtp_mode == "on" or (mtp_mode == "auto" and p.n_nextn > 0)
-    return p, launch_plan(p, hw, ctx, kv, mtp, reserve), mtp
+    _, plan = planner.pick_context(lambda n: launch_plan(p, hw, n, kv, mtp, reserve),
+                                   p.n_ctx_train, want=ctx, current=current)
+    return p, plan, mtp
 
 
 # ------------------------------------------------------------------- models --
@@ -220,7 +231,8 @@ def main(argv=None):
     ap.add_argument("--undo", action="store_true", help="restore the settings saved by --apply")
     ap.add_argument("--force", action="store_true",
                     help="write even when the GPU is busy (the plan then uses less GPU)")
-    ap.add_argument("--ctx", type=int, help="context length (default 8192)")
+    ap.add_argument("--ctx", type=int, help="context length (default: the largest up to 32768 that "
+                                             "keeps 90%% of the speed)")
     ap.add_argument("--kv", choices=list(planner.KV_BYTES), help="force KV cache type")
     ap.add_argument("--mtp", choices=["auto", "on", "off"], default="auto",
                     help="speculative decoding with the model's MTP heads (auto: when present)")
@@ -303,14 +315,16 @@ def main(argv=None):
             print(f"\n{mid}: model file missing ({gguf})")
             continue
         try:
-            p, plan, mtp = plan_model(gguf, hw, a.ctx or cfg.get("ctx_size") or None, a.kv,
-                                      a.mtp, a.vram_reserve * MiB)
+            p, plan, mtp = plan_model(gguf, hw, a.ctx, a.kv,
+                                      a.mtp, a.vram_reserve * MiB,
+                                      current=_int(cfg.get("ctx_size")))
         except (OSError, ValueError, KeyError) as e:
             print(f"\n{mid}: cannot read {gguf}: {e}")
             continue
         new = jan_settings(plan, p, mtp)
         print(f"\n{mid}  ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
         print(f"  plan : {plan.strategy}" + (", MTP on" if mtp else ""))
+        print(f"  context: {planner.context_line(plan.n_ctx, asked=bool(a.ctx))}")
         print(f"  speed: ~{plan.est_tok_s:.0f} tok/s, GPU {gb(plan.gpu_bytes)}, RAM {gb(plan.ram_bytes)}"
               + (" (+ disk)" if plan.disk_streaming else ""))
         jan_now = {k: cfg.get(k) for k in KEYS if k in cfg}

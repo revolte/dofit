@@ -26,8 +26,7 @@ HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 if not HOST.startswith("http"):
     HOST = "http://" + HOST
 FIT_RESERVE_MIB = 1024       # Ollama lets llama.cpp's fit keep this much GPU memory free
-MAX_AUTO_CTX = 32768         # larger only when asked: the KV cache grows with it
-SPEED_KEEP = 0.9             # a larger context may cost at most 10% speed
+MAX_AUTO_CTX = planner.MAX_AUTO_CTX
 MOE_BATCH = 2048
 
 
@@ -63,23 +62,11 @@ def model_file(show):
 
 
 def choose_context(p, hw, reserve, want=None):
-    """The context to set: `want`, else the largest up to MAX_AUTO_CTX that keeps at least
-    SPEED_KEEP of the speed at 8192 and does not stream from disk."""
+    """The context to set: `want`, else planner.pick_context's choice."""
     def plan(n):
         best, _ = planner.make_plan(p, hw, n_ctx=n, vram_reserve=reserve)
         return best
-    if want:
-        return min(want, p.n_ctx_train), plan(want)
-    base = plan(8192)
-    choice = (min(8192, p.n_ctx_train), base)
-    n = 16384
-    while n <= min(MAX_AUTO_CTX, p.n_ctx_train):
-        c = plan(n)
-        if c.disk_streaming or c.est_tok_s < SPEED_KEEP * base.est_tok_s:
-            break
-        choice = (n, c)
-        n *= 2
-    return choice
+    return planner.pick_context(plan, p.n_ctx_train, want)
 
 
 def settings_for(p, plan, n_ctx):

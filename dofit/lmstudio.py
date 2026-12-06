@@ -20,7 +20,7 @@ import sys
 
 from . import hardware, planner
 from .cli import app_header, gb
-from .jan import JAN_GPU_RESERVE_MIB, plan_model
+from .jan import JAN_GPU_RESERVE_MIB, _int, plan_model
 
 MiB = 1024 ** 2
 BACKUP_SUFFIX = ".before-dofit"
@@ -162,7 +162,7 @@ def main(argv=None):
     ap.add_argument("--undo", action="store_true", help="restore the settings saved by --apply")
     ap.add_argument("--force", action="store_true",
                     help="write even when the GPU is busy (the plan then uses less GPU)")
-    ap.add_argument("--ctx", type=int, help="context length (default: the model's setting, else 8192)")
+    ap.add_argument("--ctx", type=int, help="context length (default: the largest up to 32768 that keeps 90%% of the speed)")
     ap.add_argument("--kv", choices=list(planner.KV_BYTES), help="force KV cache type")
     ap.add_argument("--mtp", choices=["auto", "on", "off"], default="auto",
                     help="speculative decoding with the model's MTP heads (auto: when present)")
@@ -236,8 +236,9 @@ def main(argv=None):
         cfg = read_config(path)
         now = load_fields(cfg)
         try:
-            p, plan, mtp = plan_model(gguf, hw, a.ctx or now.get("llm.load.contextLength") or None,
-                                      a.kv, a.mtp, a.vram_reserve * MiB)
+            p, plan, mtp = plan_model(gguf, hw, a.ctx,
+                                      a.kv, a.mtp, a.vram_reserve * MiB,
+                                      current=_int(now.get("llm.load.contextLength")))
         except (OSError, ValueError, KeyError) as e:
             print(f"\n{rel}: cannot read {gguf}: {e}")
             continue
@@ -246,6 +247,7 @@ def main(argv=None):
                         new["llm.load.llama.argumentsOverride"]["overrideParameters"])
         print(f"\n{rel}  ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
         print(f"  plan : {plan.strategy}" + (", MTP on" if mtp else ""))
+        print(f"  context: {planner.context_line(plan.n_ctx, asked=bool(a.ctx))}")
         print(f"  speed: ~{plan.est_tok_s:.0f} tok/s, GPU {gb(plan.gpu_bytes)}, RAM {gb(plan.ram_bytes)}"
               + (" (+ disk)" if plan.disk_streaming else ""))
         print(f"  dofit: context {plan.n_ctx}, 1 slot, flash attention, batch {plan.n_ubatch}"

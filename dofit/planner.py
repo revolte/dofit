@@ -91,6 +91,44 @@ def load_calibration(machine_id, hw=None):
     return entry
 
 
+MAX_AUTO_CTX = 32768   # largest context chosen without being asked: the KV cache grows with it
+SPEED_KEEP = 0.9       # a larger context may cost at most 10% of the speed at 8k
+
+
+def context_line(n_ctx, asked=False):
+    """'32768 tokens (~40 pages), the largest that keeps 90% of the speed' (~800 tokens a page)."""
+    why = "as asked" if asked else (f"the largest that keeps {SPEED_KEEP:.0%} of the speed"
+                                    if n_ctx < MAX_AUTO_CTX else "the most dofit picks itself (more: --ctx)")
+    return f"{n_ctx} tokens (~{max(1, round(n_ctx / 800))} pages), {why}"
+
+
+def pick_context(plan_for, n_ctx_train, want=None, current=None, start=8192):
+    """(context, plan) for an app's model settings. `want` (--ctx) wins. Otherwise the largest
+    context up to MAX_AUTO_CTX that keeps SPEED_KEEP of the speed at `start` and adds no disk
+    reads; `current` (what the app uses now, e.g. Jan raised it for a long chat) is kept
+    when it is larger and still fits without disk reads. plan_for(n) -> plan."""
+    if want:
+        n = min(want, n_ctx_train)
+        return n, plan_for(n)
+    n0 = min(start, n_ctx_train)
+    base = plan_for(n0)
+    choice = (n0, base)
+    n = n0 * 2
+    while n <= min(MAX_AUTO_CTX, n_ctx_train):
+        c = plan_for(n)
+        # More context must not start reading from disk; a model that already does (bigger than
+        # RAM + GPU) is judged on speed alone, which the plan's estimate already charges.
+        if (c.disk_streaming and not base.disk_streaming) or c.est_tok_s < SPEED_KEEP * base.est_tok_s:
+            break
+        choice = (n, c)
+        n *= 2
+    if current and choice[0] < current <= n_ctx_train:
+        c = plan_for(current)
+        if not c.disk_streaming or base.disk_streaming:
+            choice = (current, c)
+    return choice
+
+
 def save_calibration(machine_id, entry):
     os.makedirs(os.path.dirname(CAL_PATH), exist_ok=True)
     try:
