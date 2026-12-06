@@ -49,7 +49,10 @@ DISK_RAND_SHARE = 0.47   # random/sequential on that NVMe; used until `probe` me
 
 def disk_rand_bw():
     return CAL.get("disk_rand_bw") or CAL["disk_bw"] * DISK_RAND_SHARE
-CPU_LAYER_OVERHEAD = 0.33e-3  # thread sync per layer computed on CPU
+# Per-layer costs, fitted on all speed measurements in tests/data/measured.json (two laptops:
+# 6 GB RTX 4050 + hybrid CPU, and RTX 2000 Ada 8 GB + 6 threads); they differ per machine
+# (fitted alone: 0.33 / 0.52 ms on the first, ~0.6 / ~0.32 ms on the second).
+CPU_LAYER_OVERHEAD = 0.65e-3  # thread sync per layer computed on CPU
 # Active speed calibration. Defaults = the reference machine above; replaced by
 # load_calibration() with numbers measured by `dofit probe` on this machine.
 CAL = {"gpu_bw": DEFAULT_GPU_BW, "cpu_bw": DEFAULT_CPU_BW, "disk_bw": DEFAULT_DISK_BW,
@@ -141,8 +144,8 @@ def save_calibration(machine_id, entry):
         json.dump(data, f, indent=2)
 
 
-# MoE with experts in RAM (single-model fit: Qwen3-30B-A3B, see results/):
-MOE_CPU_LAYER_OVERHEAD = 0.52e-3  # GPU->CPU->GPU hand-off per layer with CPU experts
+# MoE with experts in RAM (see CPU_LAYER_OVERHEAD for how it was fitted):
+MOE_CPU_LAYER_OVERHEAD = 0.44e-3  # GPU->CPU->GPU hand-off per layer with CPU experts
 MOE_WORKING_SET = 0.5             # share of CPU expert bytes actually touched (mmap)
 # When the experts do not fit in RAM, routing over many tokens touches nearly all of
 # them (8 of 256 per token: ~96% touched after 100 tokens), but unevenly: hot experts

@@ -334,6 +334,58 @@
    "long_depth": 1905,
    "ram_available": 6140809216,
    "vram_free": 6042943488
+  },
+  {
+   "model": "qwen3-30b-a3b-2507",
+   "machine": "P16v (RTX 2000 Ada 8 GB, 6 threads)",
+   "n_ctx": 8192,
+   "ngl": 20,
+   "n_cpu_moe": 0,
+   "kv_type": "q8_0",
+   "n_ubatch": 512,
+   "gen_tok_s": 23.37,
+   "gen_depth": 185,
+   "long_gen_tok_s": 17.78,
+   "long_depth": 1905,
+   "ram_available": 29311979520,
+   "vram_free": 8232370176,
+   "calibration": {
+    "gpu_bw": 151576333844.9473,
+    "cpu_bw": 53149522230.05571,
+    "disk_bw": 3453749558.940973,
+    "disk_rand_bw": 1521402691.6899738,
+    "token_overhead": 0.0004032881029769489,
+    "cpu_spread": 0.7754781471400671,
+    "cpu_attn_bw": 16949556686.397757,
+    "source": "probe 2026-12-02 13:37:24"
+   },
+   "note": "2026-12-06, A-B-B-A, mean of 2 runs"
+  },
+  {
+   "model": "qwen3-30b-a3b-2507",
+   "machine": "P16v (RTX 2000 Ada 8 GB, 6 threads)",
+   "n_ctx": 8192,
+   "ngl": 49,
+   "n_cpu_moe": 32,
+   "kv_type": "q8_0",
+   "n_ubatch": 2048,
+   "gen_tok_s": 31.12,
+   "gen_depth": 161,
+   "long_gen_tok_s": 27.54,
+   "long_depth": 1905,
+   "ram_available": 29325807616,
+   "vram_free": 8232370176,
+   "calibration": {
+    "gpu_bw": 151576333844.9473,
+    "cpu_bw": 53149522230.05571,
+    "disk_bw": 3453749558.940973,
+    "disk_rand_bw": 1521402691.6899738,
+    "token_overhead": 0.0004032881029769489,
+    "cpu_spread": 0.7754781471400671,
+    "cpu_attn_bw": 16949556686.397757,
+    "source": "probe 2026-12-02 13:37:24"
+   },
+   "note": "2026-12-06, A-B-B-A, mean of 2 runs"
   }
  ]
 }
