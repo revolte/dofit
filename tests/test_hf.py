@@ -133,6 +133,14 @@ class Recommends(unittest.TestCase):
         self.assertFalse(r.get("low_quality"))
         self.assertGreaterEqual(r["bpw"], recommend.MIN_BPW)
 
+    def test_a_model_published_only_as_q8_is_still_recommended(self):
+        q8 = self.variants[3]
+        with self.only("Q8_0"), mock.patch.object(hf, "fetch_profile", return_value=(
+                hf.scaled_profile(self.ref, self.variants[1], q8), 0)):
+            r = recommend.evaluate_repo("u/Q30", hardware.manual(64, 24), 8192, 1)
+        self.assertFalse(r.get("too_slow"))
+        self.assertEqual(r["variant"].quant, "Q8_0")
+
     def test_active_params(self):
         self.assertLess(recommend.active_params_b(self.ref), 5)
         dense = load_profile("qwen3-8b")

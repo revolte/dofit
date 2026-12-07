@@ -30,6 +30,13 @@ OFFICIAL = {"qwen", "meta-llama", "google", "mistralai", "microsoft", "deepseek-
             "openai", "nvidia", "allenai", "huggingfacetb", "zai-org", "moonshotai", "ggml-org",
             "baidu", "tencent", "lgai-exaone", "cohereforai", "stepfun-ai", "minimaxai"}
 TRUSTED = {"unsloth", "bartowski", "lmstudio-community", "mradermacher", "thebloke"}
+# Always checked besides the search results, so small computers get suggestions too (the most
+# downloaded list has few small models). Only the SHOW_SMALL largest that run well are shown.
+SMALL_MODELS = ["unsloth/Qwen3.5-9B-GGUF", "unsloth/Qwen3.5-4B-GGUF", "unsloth/Qwen3.5-2B-GGUF",
+                "unsloth/Qwen3.5-0.8B-GGUF", "unsloth/gemma-4-E4B-it-GGUF",
+                "unsloth/gemma-4-E2B-it-GGUF", "ibm-granite/granite-4.0-h-tiny-GGUF",
+                "unsloth/Ministral-3-3B-Instruct-2512-GGUF", "unsloth/Phi-4-mini-instruct-GGUF"]
+SHOW_SMALL = 3
 MODIFIED = ("abliterat", "uncensor", "heretic", "jailbr", "nsfw", "erotic", "rp-")
 
 
@@ -41,6 +48,23 @@ def source(repo):
     if owner in OFFICIAL:
         return "official"
     return "trusted" if owner in TRUSTED else "other"
+
+
+def small_models(search, found):
+    """SMALL_MODELS to check besides `found`; with a search text, those whose name has its words."""
+    words = (search or "").lower().split()
+    have = {r.lower() for r in found}
+    return [r for r in SMALL_MODELS
+            if r.lower() not in have and all(w in r.lower() for w in words)]
+
+
+def keep_small(results, small):
+    """Drop the added small models that do not run well here, and all but the largest few."""
+    def runs(r):
+        return "plan" in r and not r.get("too_slow") and not r.get("low_quality")
+    ok = sorted((r for r in results if r["repo"] in small and runs(r)),
+                key=lambda r: -r["profile"].n_params_b)[:SHOW_SMALL]
+    return [r for r in results if r["repo"] not in small or "error" in r or r in ok]
 
 
 def rank_key(r, sort):
@@ -92,9 +116,11 @@ def evaluate_repo(repo, hw, ctx, min_speed, min_bits=MIN_BPW):
         return best
 
     scored = []
+    # some small models are published only as Q8_0: then that is the one to take
+    max_bpw = max(MAX_BPW, min(_bpw(v, ref_prof) for v in usable))
     for v in usable:
         prof = ref_prof if v is ref else hf.scaled_profile(ref_prof, ref, v)
-        if _bpw(v, prof) > MAX_BPW:
+        if _bpw(v, prof) > max_bpw:
             continue
         plan = plan_for(v, prof)
         if _ok(plan, prof, min_speed):
@@ -143,7 +169,8 @@ def main(argv=None):
                                  description="Rank Hugging Face GGUF models for a machine.")
     ap.add_argument("--search", help="Hugging Face search text, e.g. 'qwen' or 'coder'")
     ap.add_argument("--repo", action="append", default=[], help="repo id (repeatable)")
-    ap.add_argument("--limit", type=int, default=20, help="repos to consider (default 20)")
+    ap.add_argument("--limit", type=int, default=20, help="repos to consider (default 20), besides a few "
+                         "well-known small models")
     ap.add_argument("--ctx", type=int, default=8192, help="context to plan for (default 8192)")
     ap.add_argument("--min-speed", type=float, default=10,
                     help="minimum tokens/s at chat start (default 10)")
@@ -168,6 +195,8 @@ def main(argv=None):
         repos = a.repo or hf.search_repos(a.search, a.limit)
     except (urllib.error.URLError, OSError) as e:
         sys.exit(f"cannot reach Hugging Face: {e}")
+    small = [] if a.repo else small_models(a.search, repos)
+    repos = list(repos) + small
     print(f"Checking {len(repos)} model repos for {where}; context {a.ctx}, "
           f"at least {a.min_speed:g} tok/s ...", flush=True)
 
@@ -182,6 +211,7 @@ def main(argv=None):
             print(f"\r  {i}/{len(repos)} checked", end="", flush=True)
     print()
 
+    results = keep_small(results, small)
     good = [r for r in results if "plan" in r and not r.get("too_slow")
             and not r.get("low_quality")]
     good.sort(key=lambda r: rank_key(r, a.sort))

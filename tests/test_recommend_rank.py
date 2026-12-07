@@ -33,5 +33,27 @@ class Ranking(unittest.TestCase):
         self.assertAlmostEqual(recommend.active_params_b(p), 30.5 - 29.0 * (1 - 8 / 128))
 
 
+class SmallModels(unittest.TestCase):
+    def test_added_once_and_matching_the_search(self):
+        self.assertEqual(recommend.small_models(None, []), recommend.SMALL_MODELS)
+        first = recommend.SMALL_MODELS[0]
+        self.assertNotIn(first, recommend.small_models(None, [first.lower()]))
+        gemma = recommend.small_models("Gemma", [])
+        self.assertTrue(gemma and all("gemma" in r for r in gemma))
+        self.assertEqual(recommend.small_models("no-such-model", []), [])
+
+    def test_only_from_known_sources(self):
+        for r in recommend.SMALL_MODELS:
+            self.assertIn(recommend.source(r), ("official", "trusted"))
+
+    def test_only_the_largest_that_run_well_are_kept(self):
+        small = [f"unsloth/S{i}-GGUF" for i in range(6)]
+        rs = [result(r, i + 1, 5) for i, r in enumerate(small)]
+        rs[5]["too_slow"] = True
+        popular = result("someone/Tiny-GGUF", 0.5, 5)
+        kept = [r["repo"] for r in recommend.keep_small(rs + [popular], small)]
+        self.assertEqual(kept, small[2:5] + ["someone/Tiny-GGUF"])
+
+
 if __name__ == "__main__":
     unittest.main()
