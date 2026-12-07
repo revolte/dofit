@@ -8,6 +8,8 @@
 Reads only GGUF headers (a few MB per model, cached); no model is downloaded.
 For every model it picks the highest-quality quantization that fits in memory
 and still generates at least --min-speed tokens/s, then ranks the models.
+Files below --min-bits per weight (default 3) are not recommended: a smaller model
+at normal compression usually answers better.
 """
 import argparse
 import concurrent.futures as cf
@@ -19,6 +21,7 @@ from . import hardware, hf, planner
 GB = 1e9
 MAX_BPW = 6.8        # up to Q6_K: above it quality gains are negligible, speed drops
 LOW_BPW = 3.6        # below ~Q3_K_M quality loss becomes noticeable
+MIN_BPW = 3.0        # below it (IQ2, IQ1) not recommended unless asked (--min-bits)
 BIGGER_THAN_MEMORY = 3.0   # consider files up to this many times RAM + VRAM (MoE streaming)
 # Who made the files. Model makers publish official GGUFs; these quantizers are widely used and
 # keep the original model. Everyone else is ranked after them (Windows test: an "Abliterated-
@@ -58,8 +61,9 @@ def _ok(plan, prof, min_speed):
     return plan.est_tok_s >= min_speed
 
 
-def evaluate_repo(repo, hw, ctx, min_speed):
-    """Best variant of one repo for this machine, as a result dict."""
+def evaluate_repo(repo, hw, ctx, min_speed, min_bits=MIN_BPW):
+    """Best variant of one repo for this machine, as a result dict. "low_quality" is set when
+    only files below min_bits per weight are fast enough."""
     res = {"repo": repo}
     try:
         variants = [v for v in hf.list_variants(repo) if v.size > 0]
@@ -106,7 +110,7 @@ def evaluate_repo(repo, hw, ctx, min_speed):
     # first for 13 GB free). Heavily compressed or disk-streaming variants only when needed.
     def order(s):
         bpw, _, _, plan = s
-        return (plan.disk_streaming, bpw < LOW_BPW, -bpw)
+        return (bpw < min_bits, plan.disk_streaming, bpw < LOW_BPW, -bpw)
     for bpw, v, prof, plan in sorted(scored, key=order):
         if v is not ref:
             try:
@@ -117,6 +121,8 @@ def evaluate_repo(repo, hw, ctx, min_speed):
             plan = plan_for(v, prof)
             if not _ok(plan, prof, min_speed):
                 continue
+        if bpw < min_bits:
+            res["low_quality"] = True
         return {**res, "variant": v, "profile": prof, "plan": plan, "bpw": bpw,
                 "n_ok": len(scored), "n_variants": len(variants)}
     return {**res, "too_slow": True, "variant": usable[0], "profile": ref_prof,
@@ -141,6 +147,9 @@ def main(argv=None):
     ap.add_argument("--ctx", type=int, default=8192, help="context to plan for (default 8192)")
     ap.add_argument("--min-speed", type=float, default=10,
                     help="minimum tokens/s at chat start (default 10)")
+    ap.add_argument("--min-bits", type=float, default=MIN_BPW,
+                    help="do not recommend files with fewer bits per weight (default "
+                         f"{MIN_BPW:g}; 0 = allow every compression)")
     ap.add_argument("--sort", choices=["size", "speed"], default="size",
                     help="rank by model size (default; bigger is usually smarter) or speed")
     ap.add_argument("--ram", type=float, help="plan for a machine with this RAM (GB)")
@@ -164,7 +173,7 @@ def main(argv=None):
 
     results = []
     with cf.ThreadPoolExecutor(max_workers=6) as pool:
-        futs = {pool.submit(evaluate_repo, r, hw, a.ctx, a.min_speed): r for r in repos}
+        futs = {pool.submit(evaluate_repo, r, hw, a.ctx, a.min_speed, a.min_bits): r for r in repos}
         for i, f in enumerate(cf.as_completed(futs), 1):
             try:
                 results.append(f.result())
@@ -173,7 +182,8 @@ def main(argv=None):
             print(f"\r  {i}/{len(repos)} checked", end="", flush=True)
     print()
 
-    good = [r for r in results if "plan" in r and not r.get("too_slow")]
+    good = [r for r in results if "plan" in r and not r.get("too_slow")
+            and not r.get("low_quality")]
     good.sort(key=lambda r: rank_key(r, a.sort))
     if good:
         w = min(70, max(len(r["variant"].name) for r in good))
@@ -201,15 +211,23 @@ def main(argv=None):
         print("\nRun one:  dofit run hf:<repo>:<quant>   "
               "(downloads it, then starts it with this plan)")
     else:
-        print("\nNo model met the requirements; try --min-speed lower or --search smaller models.")
+        print("\nNo model met the requirements; try --min-speed lower, --search smaller models, "
+              "or a higher --limit to check more of them.")
 
     big = [r for r in results if r.get("too_big")]
     slow = [r for r in results if r.get("too_slow")]
+    low = [r for r in results if r.get("low_quality")]
     err = [r for r in results if "error" in r]
     if big:
         print(f"Too big for this machine ({len(big)}): "
               + ", ".join(f"{r['repo']} (smallest {r['smallest'].size / GB:.0f} GB)" for r in big[:8])
               + (" ..." if len(big) > 8 else ""))
+    if low:
+        print(f"Reach {a.min_speed:g} tok/s only below {a.min_bits:g} bits per weight, where answers "
+              f"usually get worse ({len(low)}): "
+              + ", ".join(f"{r['variant'].name} ({r['bpw']:.1f} bits, ~{r['plan'].est_tok_s:.0f})"
+                          for r in low[:8])
+              + (" ..." if len(low) > 8 else "") + "\n  (--min-bits 0 ranks them too)")
     if slow:
         print(f"Fit, but below {a.min_speed:g} tok/s ({len(slow)}): "
               + ", ".join(f"{r['repo']} (~{r['plan'].est_tok_s:.1f})" for r in slow[:8]))

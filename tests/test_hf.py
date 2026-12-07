@@ -109,6 +109,30 @@ class Recommends(unittest.TestCase):
         r = recommend.evaluate_repo("u/Q30", hardware.manual(16), 8192, 500)
         self.assertTrue(r.get("too_slow"))
 
+    def only(self, *quants):
+        keep = [v for v in self.variants if v.quant in quants]
+        return mock.patch.object(hf, "list_variants", return_value=keep)
+
+    def test_files_below_the_quality_floor_are_not_recommended(self):
+        tiny = hf.Variant("u/Q30", "IQ2_XXS", [("q30-IQ2_XXS.gguf", 1)],
+                          int(self.ref.total_bytes * 0.5), "q30")
+        self.variants.insert(0, tiny)
+        hw = hardware.manual(64, 24)
+        with self.only("IQ2_XXS"), \
+                mock.patch.object(hf, "fetch_profile", side_effect=lambda v: (
+                    hf.scaled_profile(self.ref, self.variants[2], v), 0)):
+            r = recommend.evaluate_repo("u/Q30", hw, 8192, 1)
+            self.assertTrue(r["low_quality"])
+            self.assertLess(r["bpw"], recommend.MIN_BPW)
+            r = recommend.evaluate_repo("u/Q30", hw, 8192, 1, min_bits=0)
+            self.assertFalse(r.get("low_quality"))
+        with mock.patch.object(hf, "fetch_profile", side_effect=lambda v: (
+                self.ref if v.quant == "Q4_K_M" else
+                hf.scaled_profile(self.ref, self.variants[2], v), 0)):
+            r = recommend.evaluate_repo("u/Q30", hw, 8192, 1)     # better files exist
+        self.assertFalse(r.get("low_quality"))
+        self.assertGreaterEqual(r["bpw"], recommend.MIN_BPW)
+
     def test_active_params(self):
         self.assertLess(recommend.active_params_b(self.ref), 5)
         dense = load_profile("qwen3-8b")
