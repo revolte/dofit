@@ -157,7 +157,7 @@ def fetch_profile(variant):
     if os.path.exists(cp):
         with open(cp, encoding="utf-8") as f:
             d = json.load(f)
-        if d.get("_size") == variant.size and "n_expert_params_b" in d:   # else: older cache
+        if d.get("_size") == variant.size and "cpu_extra_bytes" in d:   # else: older cache
             d.pop("_size")
             d["name"] = planner.model_name(variant.files[0][0], d.get("name"))   # older caches
             return planner.ModelProfile(**d), 0
@@ -182,8 +182,11 @@ def scaled_profile(ref, ref_variant, variant):
     """Estimate another quantization of the same model by scaling weight sizes.
     Architecture (layers, KV cache, experts) is identical; only weight bytes change."""
     f = variant.size / max(1, ref_variant.size)
+    slow = planner.file_type_cost(variant.quant) - 1
     return dataclasses.replace(
         ref, quant=variant.quant,
+        cpu_extra_bytes=[int((b - e) * f * slow)
+                         for b, e in zip(ref.layer_bytes, ref.layer_expert_bytes)],
         layer_bytes=[int(b * f) for b in ref.layer_bytes],
         layer_expert_bytes=[int(b * f) for b in ref.layer_expert_bytes],
         embd_bytes=int(ref.embd_bytes * f), output_bytes=int(ref.output_bytes * f),

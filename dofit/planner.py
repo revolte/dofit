@@ -187,6 +187,25 @@ SWA_PATTERNS = {
 _LAYER_RE = re.compile(r"^blk\.(\d+)\.")
 
 
+# Time per byte on the CPU relative to Q4_K. The low-bit IQ formats look weights up in tables,
+# so they are slow there although the files are small; Q8_0 ... Q2_K and IQ4_* are all within 6%.
+# Measured on one model on one CPU (i9-13900H, 6 threads): results/cpu-formats-2026-12-07.md
+CPU_FORMAT_COST = {"IQ3_S": 1.99, "IQ3_XXS": 1.55, "IQ2_S": 1.50, "IQ2_XS": 1.83,
+                   "IQ2_XXS": 1.83, "IQ1_S": 2.34, "IQ1_M": 2.35}
+# main tensor format of llama.cpp's file types whose name differs from it
+FILE_TYPE_FORMAT = {"IQ3_M": "IQ3_S", "IQ3_XS": "IQ3_XXS", "IQ2_M": "IQ2_S", "IQ2_S": "IQ2_XS"}
+
+
+def cpu_format_cost(type_name):
+    return CPU_FORMAT_COST.get(type_name, 1.0)
+
+
+def file_type_cost(quant):
+    """cpu_format_cost of a file's quantization name ('UD-IQ2_M', 'IQ3_XXS', 'Q4_K_M')."""
+    q = re.sub(r"^UD-", "", quant.upper())
+    return cpu_format_cost(FILE_TYPE_FORMAT.get(q, q))
+
+
 @dataclass
 class ModelProfile:
     name: str
@@ -213,6 +232,9 @@ class ModelProfile:
     is_recr: list = field(default_factory=list)  # per layer: recurrent (SSM / linear attn)?
     rs_bytes_per_layer: int = 0  # fixed recurrent state per recurrent layer
     n_expert_params_b: float = 0.0   # parameters in routed MoE experts (0: unknown)
+    # per layer, without the experts: bytes to add for formats that are slow on the CPU
+    # (nbytes * (cost - 1)); empty = none
+    cpu_extra_bytes: list = field(default_factory=list)
 
     @property
     def n_slots(self):
@@ -318,6 +340,7 @@ def profile(model):
     n_params = 0
     n_expert_params = 0
     type_bytes = {}
+    cpu_extra = [0] * n_layers
     tensors_by_layer = {}
     for t in model.tensors:
         mm = _LAYER_RE.match(t.name)
@@ -336,6 +359,8 @@ def profile(model):
         if m and int(m.group(1)) < n_layers:
             i = int(m.group(1))
             layer_bytes[i] += t.nbytes
+            if "_exps" not in t.name:
+                cpu_extra[i] += int(t.nbytes * (cpu_format_cost(t.type_name) - 1))
             if "_exps" in t.name:
                 expert_bytes[i] += t.nbytes
                 max_expert_tensor = max(max_expert_tensor, t.nbytes)
@@ -370,7 +395,7 @@ def profile(model):
         tied_embeddings=tied, kv_bytes_per_token=kv,
         is_swa=_swa_layers(model, n_layers),
         n_expert=int(model.get("expert_count", 0)),
-        n_expert_params_b=n_expert_params / 1e9,
+        n_expert_params_b=n_expert_params / 1e9, cpu_extra_bytes=cpu_extra,
         n_expert_used=int(model.get("expert_used_count", 0)),
         sliding_window=int(model.get("attention.sliding_window", 0)),
         max_expert_tensor=max_expert_tensor,
@@ -516,6 +541,10 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
     if p.is_moe:
         # experts computed on the CPU: in RAM-expert layers on the GPU and in CPU layers alike
         t += (sum(1 for i in gpu_layers if exp_cpu(i)) + len(cpu_layers)) * moe_cpu_layer_cost()
+    # formats the CPU decodes slowly take longer than their bytes (not for MoE experts: the one
+    # MoE measured with IQ3_S experts, Qwen3.6, is already predicted within 7%)
+    c_extra = sum(p.cpu_extra_bytes[i] for i in cpu_layers) if p.cpu_extra_bytes else 0
+    t += c_extra / cpu_bw
     if c_read:
         if p.is_moe and ram_total > ram_free:
             # Experts beyond free RAM: share of expert reads that miss the page cache
@@ -552,6 +581,7 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
     if p.is_moe and ram_total > ram_free:
         b["moe_miss"] = MOE_MISS_SLOPE * (ram_total - ram_free) / max(1, ram_total)
     b["read_gpu"], b["read_cpu"] = int(g_read), int(c_read)
+    b["cpu_extra"] = int(c_extra)
     return Plan(strategy, n_ctx, kv_type, ngl, k, gpu_total, ram_total,
                 streaming, speed, speed_long, n_ubatch, b)
 

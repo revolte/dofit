@@ -261,7 +261,7 @@ def cpu_terms(q, hw, ngl, depth, entry, overhead, attn_bw):
     fixed = (overhead + (b["read_gpu"] + planner.kv_bytes(q, depth, "f16", gpu_layers)) / gpu_bw
              + planner.kv_bytes(q, depth, "f16", cpu_layers) / attn_bw)
     n_cpu = len(cpu_layers) + (0 if ngl >= 1 else 1)
-    return fixed, n_cpu, b["read_cpu"]
+    return fixed, n_cpu, b["read_cpu"] + b["cpu_extra"]
 
 
 def fit_cpu(rows, n_models):
