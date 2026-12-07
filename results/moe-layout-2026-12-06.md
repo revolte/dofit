@@ -31,6 +31,9 @@ fit one shared cost per CPU layer and one bandwidth per model within ~2%: on the
 mostly the MoE experts, so the planner now charges the expert cost to every MoE layer with
 experts on the CPU, whole layer on the CPU or not.
 
+**Corrected 2026-12-07:** the next paragraph is wrong. Both numbers came from single layouts, which
+mix the expert cost with other time; see moe-expert-cost-2026-12-07.md.
+
 The expert cost is not probed: on the same laptop it is ~0.15 ms per layer for
 Qwen3-30B-A3B and 0.48 ms for Qwen3.6-35B-A3B (256 experts + shared expert), so one MoE model
 would mislead the plans of others. Default 0.32 ms (fitted on all measurements).

@@ -53,6 +53,8 @@ class SpeedMatchesMeasurement(unittest.TestCase):
 
     def check(self, measured_key, depth_key):
         for case in MEASURED["speed"]:
+            if measured_key not in case:
+                continue        # some runs measured only the start of a chat
             hw = test_machine(case["ram_available"], case["vram_free"])
             with Calibration(case["calibration"]):
                 pl = _plan(case, hw, depth=case[depth_key])

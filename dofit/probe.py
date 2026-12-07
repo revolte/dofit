@@ -10,9 +10,9 @@ everything a real chat pays for: sampling, HTTP, kernel launches.
        bandwidth; what remains at short context = fixed per-token overhead.
   CPU: two small dense models, each CPU-only and half on the GPU -> CPU bandwidth per
        model and the fixed cost of each layer computed on the CPU (shared).
-       The cost of MoE experts on the CPU is not probed: it differs ~3x between MoE models
-       (0.15 ms per layer for Qwen3-30B-A3B, 0.48 ms for Qwen3.6-35B-A3B on the same laptop),
-       so the planner keeps one value fitted on all measurements.
+       The cost of MoE experts on the CPU is not probed: measuring it takes several layouts
+       of a big MoE model (one layout mixes it with everything else the model does), and two
+       quite different models agreed with the default (results/moe-expert-cost-2026-12-07.md).
   Disk: sequential read of a 1 GiB scratch file after evicting it from cache.
 """
 import argparse

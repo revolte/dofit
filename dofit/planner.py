@@ -161,9 +161,10 @@ def save_calibration(machine_id, entry):
 
 
 # Each MoE layer whose experts run on the CPU, on top of the bytes it reads (see
-# CPU_LAYER_OVERHEAD for how it was fitted). Measured on the P16v: whole MoE layers on the
-# CPU cost ~0.6 ms each, dense ones ~0.2 ms, so the experts are most of it.
-MOE_CPU_LAYER_OVERHEAD = 0.32e-3
+# CPU_LAYER_OVERHEAD for how it was fitted). Measured on the P16v from the slope over 3
+# layouts: 0.31 ms gpt-oss-20b, 0.29 ms Qwen3-30B-A3B, ~0 for Qwen3.6-35B-A3B (which has
+# ~12 ms per token of other time instead); see results/moe-expert-cost-2026-12-07.md.
+MOE_CPU_LAYER_OVERHEAD = 0.30e-3
 MOE_WORKING_SET = 0.5             # share of CPU expert bytes actually touched (mmap)
 # When the experts do not fit in RAM, routing over many tokens touches nearly all of
 # them (8 of 256 per token: ~96% touched after 100 tokens), but unevenly: hot experts
