@@ -31,6 +31,26 @@ class PlanHf(unittest.TestCase):
                 hf.find_variant("nobody/none")
 
 
+class Search(unittest.TestCase):
+    MODELS = [{"id": "a/Vision-GGUF", "pipeline_tag": "image-text-to-text"},
+              {"id": "a/Embed-GGUF", "pipeline_tag": "feature-extraction"},
+              {"id": "a/NoLabel-GGUF"},
+              {"id": "a/Text-GGUF", "pipeline_tag": "text-generation"}]
+
+    def search(self, *args):
+        with mock.patch.object(hf, "_get_json", return_value=self.MODELS):
+            return hf.search_repos(*args)
+
+    def test_models_that_also_read_images_are_found(self):
+        self.assertEqual(self.search(), ["a/Vision-GGUF", "a/Text-GGUF"])
+
+    def test_unlabelled_models_only_when_searching(self):
+        self.assertEqual(self.search("x"), ["a/Vision-GGUF", "a/NoLabel-GGUF", "a/Text-GGUF"])
+
+    def test_limit_counts_chat_models(self):
+        self.assertEqual(self.search(None, 1), ["a/Vision-GGUF"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

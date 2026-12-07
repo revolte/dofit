@@ -193,12 +193,22 @@ def scaled_profile(ref, ref_variant, variant):
         max_expert_tensor=int(ref.max_expert_tensor * f))
 
 
+# Hugging Face labels of models that chat. Newer ones that also read images (Qwen3.5, Qwen3.6,
+# Gemma 4) are not labelled text-generation; some (Granite, Ministral) have no label at all.
+CHAT_TAGS = ("text-generation", "image-text-to-text", "any-to-any")
+
+
 def search_repos(search=None, limit=20):
-    params = {"filter": "gguf", "pipeline_tag": "text-generation", "sort": "downloads",
-              "direction": "-1", "limit": str(limit)}
+    """Most downloaded GGUF repos of chat models; with a search text also unlabelled ones."""
+    # filtered here, not by the server: it takes one label per request. Ask for more, as
+    # embedding, speech and image models are dropped.
+    params = {"filter": "gguf", "sort": "downloads", "direction": "-1",
+              "limit": str(min(1000, 5 * limit))}
     if search:
         params["search"] = search
-    return [m["id"] for m in _get_json("/api/models", params)]
+    ok = CHAT_TAGS + ((None,) if search else ())
+    return [m["id"] for m in _get_json("/api/models", params)
+            if m.get("pipeline_tag") in ok][:limit]
 
 
 def resolve_repo(name):

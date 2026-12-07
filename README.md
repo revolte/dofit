@@ -32,6 +32,16 @@ pipx install dofit       # Python 3.9+, no other dependencies (or: pip install d
 pipx install .
 ```
 
+If pipx on Linux stops with *"Cannot write the shared pip path"*: newer versions of pipx (seen with 1.19.3)
+refuse folders that your user group can write to, which is how Ubuntu creates them by default.
+It happens with every package, not only Dofit. This fixes it:
+
+```bash
+chmod -R g-w "$(pipx environment --value PIPX_HOME)"
+umask 022                # for this terminal only
+pipx install dofit
+```
+
 With Jan, Ollama or LM Studio you need nothing else: `dofit jan`, `dofit ollama` and
 `dofit lmstudio` tune the app you already have. To run models with `dofit run` you also
 need **llama-server** from llama.cpp. Install
