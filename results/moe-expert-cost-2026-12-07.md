@@ -17,10 +17,33 @@ k = low, mid, all, all, mid, low. Each pair agrees within ~1%. Raw: moe-expert-c
 
 - The 0.15 / 0.48 ms of 2026-12-06 were wrong: each came from one layout, which mixes the expert
   cost with any other time the planner does not model.
-- Qwen3.6 has ~12 ms per token that does not depend on k. Its cause is not established
-  (its recurrent layers on the GPU are one candidate). With the shared value its errors
-  partly cancel: +7% to -4% over the measured layouts, but not for the right reason.
+- Qwen3.6's line extrapolates to ~12 ms per token beyond the bytes at k = 0, a layout that does
+  not fit this GPU. At measured layouts the gap is smaller; see the follow-up below. With the
+  shared value its errors partly cancel (+7% to -4%), not for the right reason.
 - Default changed 0.32 -> 0.30 ms (mean of the two models that show a cost). Predicted speed
   at the start of a chat: gpt-oss-20b -10% to -6%, Qwen3-30B -14% to -11%, Qwen3.6 -4% to +7%.
   No layout pick changed. The 9 layouts are now cases in tests/data/measured.json.
 - One laptop, one thread count; the per-layer cost may differ on other machines.
+
+## Follow-up: Qwen3.6's extra time (same day)
+
+Taking the CPU-expert cost from k = 40 (0.26 ms per layer), what is left at k = 28 is 3.5 ms of
+34 ms: ~0.3 ms for each of the 12 layers whose experts run on the GPU. The other two models
+show -0.1 to -0.2 ms there, so the method itself is only good to about 0.1-0.2 ms per layer.
+
+| suspect | test | result |
+|---|---|---|
+| graph rebuilt every token | "graphs reused" in the log; LLAMA_GRAPH_REUSE_DISABLE=1 | not the cause: reused on nearly every token, rebuilding adds ~3 ms |
+| recurrent layers (30 of 40) | Qwen3.5 0.8B and 2B Q8_0 (18 of 24 recurrent, no experts), all on the GPU | not the cause: +0.4 / -0.7 ms against the prediction (Qwen3-4B: -0.7) |
+| IQ3_S slow on the GPU | Qwen3-4B requantized to 4 formats, all on the GPU | not enough: 111 GB/s vs 122-153, ~0.02 ms per expert layer |
+| expert format vs model design | Qwen3.6 requantized to Q3_K_S, same sweep (k 23, 31, 40) | mixed: 0.15-0.23 ms per GPU-expert layer instead of 0.29-0.33 |
+
+Not established: what the rest is. The router over 256 experts and the shared expert are
+untested candidates. The Q3_K_S copy also changed the non-expert tensors (Q8_0 -> Q3_K), so that
+comparison is not clean. Per-operation GPU timing would be needed.
+
+Side finding, Qwen3-4B on the CPU only (6 threads), GB/s = bytes read / time per token:
+Q4_K_S 32.5, IQ4_NL 32.0, Q3_K_S 31.0, **IQ3_S 19.0**. The planner uses one CPU speed for all
+formats, so a dense IQ3_S model on the CPU is probably predicted too fast. Not changed: for
+Qwen3.6 that correction alone would make the k = 40 estimate worse, and it is one model on one
+laptop.
