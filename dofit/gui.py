@@ -61,6 +61,20 @@ def gb(n):
     return f"{n / 1e9:.1f} GB"
 
 
+def model_label(spec):
+    """Short name of a model for the chat header: 'Qwen3-8B-GGUF Q4_K_M', 'my-model'."""
+    if spec.startswith("hf:"):
+        repo, _, quant = spec[3:].rpartition(":")
+        return f"{repo.split('/')[-1]} {quant}"
+    name = os.path.basename(spec)
+    return name[:-5] if name.lower().endswith(".gguf") else name
+
+
+CHAT_HINT = ("To chat here: start a model on the left (Local AI), or choose a service under "
+             "Cloud AI. Then type your message in the box below and press Enter.")
+INPUT_PLACEHOLDER = "Type your message here and press Enter"
+
+
 def downloaded_models():
     """(label, path) of GGUF models on this PC: Ollama, the Hugging Face and llama.cpp caches,
     dofit's own downloads and LM Studio. The same file found twice is listed once."""
@@ -97,7 +111,8 @@ class Proc:
     """A dofit child process whose output is read on a thread and passed to the window."""
 
     def __init__(self, args, on_output, on_exit):
-        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+        # DOFIT_GUI: `dofit run` then points to this window's chat, not to the browser
+        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", DOFIT_GUI="1")
         kw = {"creationflags": NO_WINDOW} if IS_WINDOWS else {"start_new_session": True}
         self.p = subprocess.Popen(dofit_command(*args), stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -145,6 +160,9 @@ class App:
         self.stop_answer = False
         self.stopping = False
         self.server_gen = 0
+        self.local_name = ""
+        self._hint = False
+        self._placeholder = False
         self._out_tail = ""
         self._log_cr = False
 
@@ -381,14 +399,36 @@ class App:
 
         r = ttk.Frame(f)
         r.pack(fill="x", pady=(6, 0))
-        ttk.Label(r, text="Instructions (optional):").pack(side="left")
+        ttk.Label(r, text="Instructions for the AI (optional):").pack(side="left")
         self.system_var = tk.StringVar(value=self.cfg.get("last", {}).get("system", ""))
         ttk.Entry(r, textvariable=self.system_var).pack(side="left", fill="x", expand=True,
                                                         padx=(4, 0))
 
+        # The message box is packed before the chat text, from the bottom up, so it always
+        # shows; the chat text gets what is left (it pushed the box off small windows).
+        ttk.Label(f, text="Enter sends, Shift+Enter starts a new line.",
+                  style="Hint.TLabel").pack(side="bottom", anchor="w")
+        bottom = ttk.Frame(f)
+        bottom.pack(side="bottom", fill="x")
+        self.input = tk.Text(bottom, height=4, wrap="word", font=("TkDefaultFont", 11),
+                             relief="flat", background="white", padx=8, pady=6, borderwidth=0,
+                             highlightthickness=1, highlightbackground="#c9ccd3",
+                             highlightcolor=ACCENT)
+        col = ttk.Frame(bottom)                     # buttons first: the box takes the rest
+        col.pack(side="right", padx=(6, 0), fill="y")
+        self.send_btn = ttk.Button(col, text="Send", command=self.send, style="Accent.TButton")
+        self.send_btn.pack(fill="x")
+        self.halt_btn = ttk.Button(col, text="Stop", command=self.halt, state="disabled")
+        self.halt_btn.pack(fill="x", pady=(4, 0))
+        self.input.pack(side="left", fill="x", expand=True)
+        self.input.bind("<Return>", self._enter)
+        self.input.tag_configure("placeholder", foreground="#999")
+        self.input.bind("<FocusIn>", lambda e: self._placeholder_off())
+        self.input.bind("<FocusOut>", lambda e: self._placeholder_on())
+
         cf = ttk.Frame(f)
         cf.pack(fill="both", expand=True, pady=6)
-        self.chat = tk.Text(cf, wrap="word", state="disabled", padx=12, pady=8,
+        self.chat = tk.Text(cf, wrap="word", state="disabled", padx=12, pady=8, height=8,
                             font=("TkDefaultFont", 11), relief="flat", background="white",
                             highlightthickness=1, highlightbackground="#c9ccd3",
                             highlightcolor="#c9ccd3", borderwidth=0)
@@ -400,23 +440,11 @@ class App:
         self.chat.tag_configure("you", foreground="#1a5fb4")
         self.chat.tag_configure("think", foreground="#888", font=("TkDefaultFont", 10, "italic"))
         self.chat.tag_configure("error", foreground="#c01c28")
-
-        bottom = ttk.Frame(f)
-        bottom.pack(fill="x")
-        self.input = tk.Text(bottom, height=4, wrap="word", font=("TkDefaultFont", 11),
-                             relief="flat", background="white", padx=8, pady=6, borderwidth=0,
-                             highlightthickness=1, highlightbackground="#c9ccd3",
-                             highlightcolor=ACCENT)
-        self.input.pack(side="left", fill="x", expand=True)
-        self.input.bind("<Return>", self._enter)
-        col = ttk.Frame(bottom)
-        col.pack(side="left", padx=(6, 0), fill="y")
-        self.send_btn = ttk.Button(col, text="Send", command=self.send, style="Accent.TButton")
-        self.send_btn.pack(fill="x")
-        self.halt_btn = ttk.Button(col, text="Stop", command=self.halt, state="disabled")
-        self.halt_btn.pack(fill="x", pady=(4, 0))
-        ttk.Label(f, text="Enter sends, Shift+Enter starts a new line.",
-                  style="Hint.TLabel").pack(anchor="w")
+        self.chat.tag_configure("hint", foreground="#777", spacing1=6)
+        self.chat.tag_configure("ready", foreground="#1b7f4b", font=("TkDefaultFont", 11, "bold"),
+                                spacing1=6)
+        self._placeholder_on()
+        self.show_hint()
 
     # ------------------------------------------------------------- local AI --
     def _detect_hw(self):
@@ -611,6 +639,9 @@ class App:
         self.ready_port = None
         self.stopping = False
         self._out_tail = ""
+        sel = self.local_box.curselection()
+        self.local_name = (self.local_list[sel[0]][0].split("   (")[0]
+                           if self.source.get() == "local" and sel else model_label(spec))
         self.save_settings()
         self.log_line(f"> dofit run {spec} --port {port}")
         self.status_var.set("Starting ... (see the log below)")
@@ -623,14 +654,24 @@ class App:
                            lambda code: self.ui(self._server_exit, code, gen))
 
     def _server_output(self, text, port, gen):
-        self.write_log(text.replace("Press Ctrl+C to stop.\n", ""))
+        self.write_log(text)
         if gen != self.server_gen:          # the model being replaced, still stopping
             return
         self._out_tail = (self._out_tail + text)[-400:]
         if self.ready_port is None and "Ready in" in self._out_tail:
             self.ready_port = port
             self.status_var.set(f"Running on port {port}")
-            self.update_target()
+            self.model_ready()
+
+    def model_ready(self):
+        """The model answers now: take the user to the chat in this window."""
+        self.nb.select(self.local_tab)
+        self.update_target()
+        if self._hint:
+            self._clear_chat()
+        self.chat_write(f"✓ {self.local_name} is ready on this PC.\n", "ready")
+        self.chat_write("Type your message in the box below and press Enter.\n", "hint")
+        self.input.focus_set()
 
     def _server_exit(self, code, gen):
         if gen != self.server_gen:
@@ -720,7 +761,8 @@ class App:
             if not self.ready_port:
                 return None, "Local AI: start a model first"
             base = f"http://127.0.0.1:{self.ready_port}/v1"
-            return ("openai", base, "", "local", "this PC"), None
+            return ("openai", base, "", "local",
+                    f"{self.local_name} (this PC)" if self.local_name else "this PC"), None
         prov = self.provider()
         model = self.model_var.get().strip()
         label = f"{self.provider_var.get().split(' (')[0]} · {model or 'no model chosen'}"
@@ -743,19 +785,48 @@ class App:
         self.chat.configure(state="disabled")
         self.chat.see("end")
 
+    def _clear_chat(self):
+        self.chat.configure(state="normal")
+        self.chat.delete("1.0", "end")
+        self.chat.configure(state="disabled")
+        self._hint = False
+
+    def show_hint(self):
+        self._clear_chat()
+        self.chat_write(CHAT_HINT + "\n", "hint")
+        self._hint = True
+
     def new_chat(self):
         if self.answering:
             return
         self.history = []
-        self.chat.configure(state="normal")
-        self.chat.delete("1.0", "end")
-        self.chat.configure(state="disabled")
+        if self.is_local() and self.ready_port:
+            self._clear_chat()
+            self.chat_write(f"✓ {self.local_name} is ready on this PC.\n", "ready")
+            self.chat_write("Type your message in the box below and press Enter.\n", "hint")
+        else:
+            self.show_hint()
+
+    def _placeholder_on(self):
+        if not self.input.get("1.0", "end").strip():
+            self.input.delete("1.0", "end")
+            self.input.insert("1.0", INPUT_PLACEHOLDER, "placeholder")
+            self._placeholder = True
+
+    def _placeholder_off(self):
+        if self._placeholder:
+            self.input.delete("1.0", "end")
+            self._placeholder = False
+
+    def message_text(self):
+        return "" if self._placeholder else self.input.get("1.0", "end").strip()
 
     def send(self):
         if self.answering:
             return
-        text = self.input.get("1.0", "end").strip()
+        text = self.message_text()
         if not text:
+            self.input.focus_set()
             return
         t, why = self.target()
         if not t:
@@ -770,6 +841,8 @@ class App:
             return
         self.save_settings()
         self.input.delete("1.0", "end")
+        if self._hint:
+            self._clear_chat()
         self.history.append({"role": "user", "content": text})
         self.chat_write("You\n", "who", "you")
         self.chat_write(text + "\n")

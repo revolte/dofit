@@ -265,9 +265,13 @@ def main(argv=None):
               f"and it has no password. Add one: dofit run MODEL --host {a.host} -- --api-key "
               f"SOME-SECRET (clients then send it as their API key).")
     host = "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host
-    print(f"Ready in {time.time() - t0:.0f} s: http://{host}:{a.port}  "
-          f"(chat in the browser, or OpenAI-compatible API at /v1/chat/completions)")
-    print("Press Ctrl+C to stop.", flush=True)
+    if os.environ.get("DOFIT_GUI"):          # started by `dofit gui`: its chat is the way in
+        print(f"Ready in {time.time() - t0:.0f} s: chat in the Dofit window "
+              f"(other apps can use http://{host}:{a.port}/v1)", flush=True)
+    else:
+        print(f"Ready in {time.time() - t0:.0f} s: http://{host}:{a.port}  "
+              f"(chat in the browser, or OpenAI-compatible API at /v1/chat/completions)")
+        print("Press Ctrl+C to stop.", flush=True)
 
     def _stop(signum, frame):
         raise KeyboardInterrupt
