@@ -813,7 +813,7 @@ def main(argv=None):
         except (AttributeError, OSError):
             pass
     try:
-        root = tk.Tk()
+        root = tk.Tk(className="dofit")     # window class "Dofit": the dock matches it to the launcher
     except tk.TclError as e:
         sys.exit(f"cannot open a window: {e} (no desktop session?)")
     App(root)
