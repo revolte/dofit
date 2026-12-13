@@ -1,0 +1,825 @@
+"""Dofit window: run a model on this PC, or chat with a cloud AI.
+
+  dofit gui            (or `dofit-gui`, which opens without a terminal window on Windows)
+
+Left, two tabs:
+  - Local AI: a model from Hugging Face, one already downloaded (Ollama, LM Studio,
+    Hugging Face and dofit's own folders), or your own .gguf file. "Check fit" shows
+    dofit's plan, "Start" downloads it if needed and starts llama-server with that plan.
+  - Cloud AI: Claude, ChatGPT, Gemini, Mistral, DeepSeek, Grok, Groq, OpenRouter, or any
+    OpenAI-compatible server, with your API key.
+Right, a chat with whichever of the two tabs is open.
+
+Only the Python standard library (tkinter) is used, so it runs wherever Python runs:
+Windows, Linux and macOS. On Linux tkinter may be a separate package (python3-tk).
+"""
+import os
+import queue
+import signal
+import subprocess
+import sys
+import threading
+import webbrowser
+
+from . import __version__, cloud
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+except ImportError:          # Debian/Ubuntu ship tkinter separately
+    tk = None
+
+IS_WINDOWS = os.name == "nt"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+CONTEXTS = ["auto", "4096", "8192", "16384", "32768", "65536", "131072"]
+SOURCES = [("hf", "Hugging Face"), ("local", "Already downloaded"), ("file", "My own file")]
+OWN_FILE_HINT = ("A GGUF file you downloaded or made yourself (a fine-tune, a merge, ...). "
+                 "A model in another format (safetensors) must be converted first with "
+                 "llama.cpp's convert_hf_to_gguf.py.")
+
+
+def gb(n):
+    return f"{n / 1e9:.1f} GB"
+
+
+def downloaded_models():
+    """(label, path) of GGUF models on this PC: Ollama, the Hugging Face and llama.cpp caches,
+    dofit's own downloads and LM Studio. The same file found twice is listed once."""
+    from . import cli, hf, lmstudio
+    found = list(cli.local_models())
+    for folder in (hf.MODELS, lmstudio.models_folder(lmstudio.lmstudio_home())):
+        if os.path.isdir(folder):
+            found += [(rel[:-5], path) for rel, path in lmstudio.lms_models(folder)]
+    seen, out = set(), []
+    for name, path in found:
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        try:
+            size = os.path.getsize(real)
+        except OSError:
+            continue
+        out.append((f"{name}   ({gb(size)})", path))
+    return sorted(out, key=lambda x: x[0].lower())
+
+
+def dofit_command(*args):
+    """Run dofit itself in a child process: its output lands in the log as in a terminal."""
+    exe = sys.executable
+    if IS_WINDOWS and exe.lower().endswith("pythonw.exe"):
+        exe = exe[:-len("pythonw.exe")] + "python.exe"      # pythonw has no stdout to read
+        if not os.path.isfile(exe):
+            exe = sys.executable
+    return [exe, "-u", "-m", "dofit", *args]
+
+
+class Proc:
+    """A dofit child process whose output is read on a thread and passed to the window."""
+
+    def __init__(self, args, on_output, on_exit):
+        env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+        kw = {"creationflags": NO_WINDOW} if IS_WINDOWS else {"start_new_session": True}
+        self.p = subprocess.Popen(dofit_command(*args), stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                  env=env, **kw)
+        threading.Thread(target=self._read, args=(on_output, on_exit), daemon=True).start()
+
+    def _read(self, on_output, on_exit):
+        while True:
+            chunk = self.p.stdout.read1(4096)
+            if not chunk:
+                break
+            on_output(chunk.decode("utf-8", "replace"))
+        on_exit(self.p.wait())
+
+    def running(self):
+        return self.p.poll() is None
+
+    def stop(self):
+        """Stop dofit and the llama-server it started (it would otherwise hold the GPU)."""
+        if not self.running():
+            return
+        if IS_WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.p.pid)],
+                           capture_output=True, creationflags=NO_WINDOW)
+        else:
+            try:     # dofit run stops llama-server on SIGTERM; the group gets it too
+                os.killpg(self.p.pid, signal.SIGTERM)
+            except OSError:
+                self.p.terminate()
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.q = queue.Queue()            # callables from worker threads, run on the UI thread
+        self.cfg = cloud.load_config()
+        self.keys = dict(self.cfg.get("keys", {}))
+        self.server = None                # `dofit run` process
+        self.task = None                  # `dofit plan` / `dofit recommend` process
+        self.ready_port = None
+        self.variants = []
+        self.local_list = []
+        self.history = []                 # [{"role", "content"}]
+        self.answering = False
+        self.stop_answer = False
+        self.stopping = False
+        self.server_gen = 0
+        self._out_tail = ""
+        self._log_cr = False
+
+        root.title(f"Dofit {__version__}")
+        root.geometry("1180x760")
+        root.minsize(900, 560)
+        self._style()
+        self._build()
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.after(50, self._pump)
+        self._bg(self._detect_hw)
+        self.refresh_local()
+
+    # ------------------------------------------------------------ plumbing --
+    def _style(self):
+        style = ttk.Style(self.root)
+        if not IS_WINDOWS and "clam" in style.theme_names():
+            style.theme_use("clam")
+        style.configure("Hint.TLabel", foreground="#666")
+        style.configure("Status.TLabel", font=("TkDefaultFont", 10, "bold"))
+
+    def ui(self, fn, *a):
+        self.q.put(lambda: fn(*a))
+
+    def _pump(self):
+        try:
+            while True:
+                self.q.get_nowait()()
+        except queue.Empty:
+            pass
+        self.root.after(50, self._pump)
+
+    def _bg(self, fn, *a):
+        threading.Thread(target=fn, args=a, daemon=True).start()
+
+    # --------------------------------------------------------------- layout --
+    def _build(self):
+        pw = ttk.PanedWindow(self.root, orient="horizontal")
+        pw.pack(fill="both", expand=True, padx=8, pady=8)
+        left = ttk.Frame(pw)
+        right = ttk.Frame(pw)
+        pw.add(left, weight=2)
+        pw.add(right, weight=3)
+
+        self.nb = ttk.Notebook(left)
+        self.nb.pack(fill="both", expand=True)
+        self.local_tab = ttk.Frame(self.nb, padding=8)
+        self.cloud_tab = ttk.Frame(self.nb, padding=8)
+        self.nb.add(self.local_tab, text="  Local AI (this PC)  ")
+        self.nb.add(self.cloud_tab, text="  Cloud AI  ")
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: self.update_target())
+        self._build_local(self.local_tab)
+        self._build_cloud(self.cloud_tab)
+        self._build_chat(right)
+        last = self.cfg.get("last", {})
+        if last.get("tab") == "cloud":
+            self.nb.select(self.cloud_tab)
+        self.update_target()
+
+    def _build_local(self, f):
+        self.hw_var = tk.StringVar(value="Looking at this computer ...")
+        ttk.Label(f, textvariable=self.hw_var, style="Hint.TLabel", wraplength=420,
+                  justify="left").pack(anchor="w", fill="x")
+
+        box = ttk.LabelFrame(f, text="Where does the model come from?", padding=6)
+        box.pack(fill="x", pady=(8, 4))
+        self.source = tk.StringVar(value=self.cfg.get("last", {}).get("source", "hf"))
+        row = ttk.Frame(box)
+        row.pack(fill="x")
+        for key, text in SOURCES:
+            ttk.Radiobutton(row, text=text, value=key, variable=self.source,
+                            command=self.show_source).pack(side="left", padx=(0, 10))
+
+        self.src_frames = {}
+        holder = ttk.Frame(box)
+        holder.pack(fill="both", expand=True, pady=(6, 0))
+
+        # Hugging Face
+        hf_f = ttk.Frame(holder)
+        r = ttk.Frame(hf_f)
+        r.pack(fill="x")
+        self.search_var = tk.StringVar()
+        e = ttk.Entry(r, textvariable=self.search_var)
+        e.pack(side="left", fill="x", expand=True)
+        e.bind("<Return>", lambda ev: self.search_hf())
+        ttk.Button(r, text="Search", command=self.search_hf).pack(side="left", padx=(4, 0))
+        ttk.Button(r, text="Best for my PC", command=self.recommend).pack(side="left", padx=(4, 0))
+        self.repo_list = tk.Listbox(hf_f, height=7, exportselection=False)
+        self.repo_list.pack(fill="both", expand=True, pady=4)
+        self.repo_list.bind("<<ListboxSelect>>", lambda ev: self.load_variants())
+        r = ttk.Frame(hf_f)
+        r.pack(fill="x")
+        ttk.Label(r, text="Size / quality:").pack(side="left")
+        self.quant_var = tk.StringVar()
+        self.quant_box = ttk.Combobox(r, textvariable=self.quant_var, state="readonly")
+        self.quant_box.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        ttk.Label(hf_f, text="Smaller files run faster and need less memory; Q4_K_M is a good "
+                             "balance. Only the file's header is read until you press Start.",
+                  style="Hint.TLabel", wraplength=400, justify="left").pack(anchor="w", pady=(4, 0))
+        self.src_frames["hf"] = hf_f
+
+        # Already downloaded
+        loc_f = ttk.Frame(holder)
+        self.local_box = tk.Listbox(loc_f, height=9, exportselection=False)
+        self.local_box.pack(fill="both", expand=True)
+        r = ttk.Frame(loc_f)
+        r.pack(fill="x", pady=(4, 0))
+        ttk.Label(r, text="From Ollama, LM Studio, Hugging Face and dofit's folders.",
+                  style="Hint.TLabel").pack(side="left")
+        ttk.Button(r, text="Refresh", command=self.refresh_local).pack(side="right")
+        self.src_frames["local"] = loc_f
+
+        # Own file
+        file_f = ttk.Frame(holder)
+        r = ttk.Frame(file_f)
+        r.pack(fill="x")
+        self.file_var = tk.StringVar(value=self.cfg.get("last", {}).get("file", ""))
+        ttk.Entry(r, textvariable=self.file_var).pack(side="left", fill="x", expand=True)
+        ttk.Button(r, text="Browse ...", command=self.browse).pack(side="left", padx=(4, 0))
+        ttk.Label(file_f, text=OWN_FILE_HINT, style="Hint.TLabel", wraplength=400,
+                  justify="left").pack(anchor="w", pady=(6, 0))
+        self.src_frames["file"] = file_f
+
+        opts = ttk.Frame(f)
+        opts.pack(fill="x", pady=4)
+        ttk.Label(opts, text="Context (tokens):").pack(side="left")
+        self.ctx_var = tk.StringVar(value="auto")
+        ttk.Combobox(opts, textvariable=self.ctx_var, values=CONTEXTS, width=8).pack(
+            side="left", padx=(4, 12))
+        ttk.Label(opts, text="Port:").pack(side="left")
+        self.port_var = tk.StringVar(value=str(self.cfg.get("last", {}).get("port", 8080)))
+        ttk.Spinbox(opts, from_=1024, to=65535, textvariable=self.port_var, width=7).pack(
+            side="left", padx=4)
+
+        btns = ttk.Frame(f)
+        btns.pack(fill="x", pady=4)
+        self.plan_btn = ttk.Button(btns, text="Check fit", command=self.plan)
+        self.plan_btn.pack(side="left")
+        self.start_btn = ttk.Button(btns, text="Start", command=self.start)
+        self.start_btn.pack(side="left", padx=4)
+        self.stop_btn = ttk.Button(btns, text="Stop", command=self.stop_server, state="disabled")
+        self.stop_btn.pack(side="left")
+        self.status_var = tk.StringVar(value="No model running")
+        ttk.Label(btns, textvariable=self.status_var, style="Status.TLabel").pack(
+            side="left", padx=10)
+
+        lf = ttk.Frame(f)
+        lf.pack(fill="both", expand=True)
+        self.log = tk.Text(lf, height=10, wrap="word", font=("TkFixedFont", 9),
+                           state="disabled", relief="flat", background="#1e1e1e",
+                           foreground="#ddd", insertbackground="#ddd")
+        sb = ttk.Scrollbar(lf, command=self.log.yview)
+        self.log.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
+        self.show_source()
+
+    def _build_cloud(self, f):
+        last = self.cfg.get("last", {})
+        ttk.Label(f, text="Service:").grid(row=0, column=0, sticky="w")
+        self.provider_var = tk.StringVar(value=last.get("provider", next(iter(cloud.PROVIDERS))))
+        if self.provider_var.get() not in cloud.PROVIDERS:
+            self.provider_var.set(next(iter(cloud.PROVIDERS)))
+        pb = ttk.Combobox(f, textvariable=self.provider_var, values=list(cloud.PROVIDERS),
+                          state="readonly")
+        pb.grid(row=0, column=1, columnspan=2, sticky="ew", pady=2)
+        pb.bind("<<ComboboxSelected>>", lambda e: self.provider_changed())
+
+        ttk.Label(f, text="API key:").grid(row=1, column=0, sticky="w")
+        self.key_var = tk.StringVar()
+        self.key_entry = ttk.Entry(f, textvariable=self.key_var, show="•")
+        self.key_entry.grid(row=1, column=1, sticky="ew", pady=2)
+        self.key_link = ttk.Button(f, text="Get a key", command=self.open_key_page)
+        self.key_link.grid(row=1, column=2, padx=(4, 0))
+        r = ttk.Frame(f)
+        r.grid(row=2, column=1, columnspan=2, sticky="w")
+        self.show_key = tk.BooleanVar(value=False)
+        ttk.Checkbutton(r, text="Show", variable=self.show_key,
+                        command=lambda: self.key_entry.configure(
+                            show="" if self.show_key.get() else "•")).pack(side="left")
+        self.remember_key = tk.BooleanVar(value=bool(self.keys))
+        ttk.Checkbutton(r, text="Remember on this PC", variable=self.remember_key).pack(
+            side="left", padx=8)
+
+        ttk.Label(f, text="Address:").grid(row=3, column=0, sticky="w")
+        self.base_var = tk.StringVar()
+        self.base_entry = ttk.Entry(f, textvariable=self.base_var)
+        self.base_entry.grid(row=3, column=1, columnspan=2, sticky="ew", pady=2)
+
+        ttk.Label(f, text="Model:").grid(row=4, column=0, sticky="w")
+        self.model_var = tk.StringVar()
+        self.model_box = ttk.Combobox(f, textvariable=self.model_var)
+        self.model_box.grid(row=4, column=1, sticky="ew", pady=2)
+        self.model_box.bind("<<ComboboxSelected>>", lambda e: self.update_target())
+        ttk.Button(f, text="Refresh list", command=self.refresh_models).grid(
+            row=4, column=2, padx=(4, 0))
+
+        self.cloud_note = tk.StringVar()
+        ttk.Label(f, textvariable=self.cloud_note, style="Hint.TLabel", wraplength=420,
+                  justify="left").grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        f.columnconfigure(1, weight=1)
+        self.provider_changed(initial=True)
+
+    def _build_chat(self, f):
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        self.target_var = tk.StringVar()
+        ttk.Label(top, textvariable=self.target_var, style="Status.TLabel").pack(side="left")
+        ttk.Button(top, text="New chat", command=self.new_chat).pack(side="right")
+
+        r = ttk.Frame(f)
+        r.pack(fill="x", pady=(6, 0))
+        ttk.Label(r, text="Instructions (optional):").pack(side="left")
+        self.system_var = tk.StringVar(value=self.cfg.get("last", {}).get("system", ""))
+        ttk.Entry(r, textvariable=self.system_var).pack(side="left", fill="x", expand=True,
+                                                        padx=(4, 0))
+
+        cf = ttk.Frame(f)
+        cf.pack(fill="both", expand=True, pady=6)
+        self.chat = tk.Text(cf, wrap="word", state="disabled", padx=8, pady=6,
+                            font=("TkDefaultFont", 11), relief="flat")
+        sb = ttk.Scrollbar(cf, command=self.chat.yview)
+        self.chat.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.chat.pack(side="left", fill="both", expand=True)
+        self.chat.tag_configure("who", font=("TkDefaultFont", 10, "bold"), spacing1=10)
+        self.chat.tag_configure("you", foreground="#1a5fb4")
+        self.chat.tag_configure("think", foreground="#888", font=("TkDefaultFont", 10, "italic"))
+        self.chat.tag_configure("error", foreground="#c01c28")
+
+        bottom = ttk.Frame(f)
+        bottom.pack(fill="x")
+        self.input = tk.Text(bottom, height=4, wrap="word", font=("TkDefaultFont", 11))
+        self.input.pack(side="left", fill="x", expand=True)
+        self.input.bind("<Return>", self._enter)
+        col = ttk.Frame(bottom)
+        col.pack(side="left", padx=(6, 0), fill="y")
+        self.send_btn = ttk.Button(col, text="Send", command=self.send)
+        self.send_btn.pack(fill="x")
+        self.halt_btn = ttk.Button(col, text="Stop", command=self.halt, state="disabled")
+        self.halt_btn.pack(fill="x", pady=(4, 0))
+        ttk.Label(f, text="Enter sends, Shift+Enter starts a new line.",
+                  style="Hint.TLabel").pack(anchor="w")
+
+    # ------------------------------------------------------------- local AI --
+    def _detect_hw(self):
+        try:
+            from . import hardware
+            hw = hardware.detect()
+            text = f"This PC: {gb(hw.ram_total)} RAM ({gb(hw.ram_available)} free), " \
+                   f"{hw.cpu_threads} CPU threads"
+            for g in hw.gpus or []:
+                text += f"\nGPU: {g.name}, {gb(g.vram_total)} ({gb(g.vram_free)} free)"
+            if not hw.gpus:
+                text += "\nNo NVIDIA GPU found: models run on the CPU."
+        except Exception as e:                       # never block the window on this
+            text = f"Could not read the hardware: {e}"
+        self.ui(self.hw_var.set, text)
+
+    def show_source(self):
+        for key, fr in self.src_frames.items():
+            fr.pack_forget()
+        self.src_frames[self.source.get()].pack(fill="both", expand=True)
+
+    def search_hf(self):
+        text = self.search_var.get().strip()
+        self.repo_list.delete(0, "end")
+        self.repo_list.insert("end", "Searching Hugging Face ...")
+
+        def work():
+            from . import hf
+            try:
+                repos = hf.search_repos(text or None, 40)
+                err = None
+            except Exception as e:
+                repos, err = [], e
+            self.ui(self._show_repos, repos, err)
+        self._bg(work)
+
+    def _show_repos(self, repos, err):
+        self.repo_list.delete(0, "end")
+        if err:
+            self.repo_list.insert("end", f"Search failed: {err}")
+        elif not repos:
+            self.repo_list.insert("end", "No GGUF chat models found; try another word.")
+        for r in repos:
+            self.repo_list.insert("end", r)
+
+    def selected_repo(self):
+        sel = self.repo_list.curselection()
+        if not sel:
+            return None
+        repo = self.repo_list.get(sel[0])
+        return repo if "/" in repo and " " not in repo else None
+
+    def load_variants(self):
+        repo = self.selected_repo()
+        if not repo:
+            return
+        self.quant_box.configure(values=["loading ..."])
+        self.quant_var.set("loading ...")
+
+        def work():
+            from . import hf
+            try:
+                vs = hf.list_variants(repo)
+                err = None
+            except Exception as e:
+                vs, err = [], e
+            self.ui(self._show_variants, repo, vs, err)
+        self._bg(work)
+
+    def _show_variants(self, repo, vs, err):
+        if repo != self.selected_repo():
+            return
+        self.variants = vs
+        labels = [f"{v.quant}   ({gb(v.size)})" for v in vs]
+        self.quant_box.configure(values=labels)
+        if err or not vs:
+            self.quant_var.set(f"error: {err}" if err else "no GGUF files in this repo")
+            return
+        pick = next((i for i, v in enumerate(vs) if v.quant.upper() == "Q4_K_M"), len(vs) // 2)
+        self.quant_var.set(labels[pick])
+
+    def refresh_local(self):
+        self.local_box.delete(0, "end")
+        self.local_box.insert("end", "Looking for models ...")
+
+        def work():
+            try:
+                found, err = downloaded_models(), None
+            except Exception as e:
+                found, err = [], e
+            self.ui(self._show_local, found, err)
+        self._bg(work)
+
+    def _show_local(self, found, err):
+        self.local_list = found
+        self.local_box.delete(0, "end")
+        if err:
+            self.local_box.insert("end", f"Error: {err}")
+        elif not found:
+            self.local_box.insert("end", "No models found. Pick one on Hugging Face instead.")
+        for label, _ in found:
+            self.local_box.insert("end", label)
+
+    def browse(self):
+        path = filedialog.askopenfilename(
+            title="Choose a GGUF model file",
+            filetypes=[("GGUF models", "*.gguf"), ("All files", "*.*")])
+        if path:
+            self.file_var.set(path)
+
+    def model_spec(self):
+        """What to pass to `dofit plan/run`, or None after telling the user what is missing."""
+        src = self.source.get()
+        if src == "hf":
+            repo = self.selected_repo()
+            label = self.quant_var.get()
+            v = next((v for v in self.variants
+                      if v.repo == repo and label.startswith(v.quant + " ")), None)
+            if not v:
+                messagebox.showinfo("Dofit", "Search Hugging Face, then choose a model and a size.")
+                return None
+            return f"hf:{v.repo}:{v.quant}"
+        if src == "local":
+            sel = self.local_box.curselection()
+            if not sel or sel[0] >= len(self.local_list):
+                messagebox.showinfo("Dofit", "Choose one of the downloaded models.")
+                return None
+            return self.local_list[sel[0]][1]
+        path = self.file_var.get().strip()
+        if not path or not os.path.isfile(path):
+            messagebox.showinfo("Dofit", "Choose a .gguf file.")
+            return None
+        if not path.lower().endswith(".gguf"):
+            if not messagebox.askyesno("Dofit", "This file does not end in .gguf. Dofit only "
+                                       "runs GGUF models. Try anyway?"):
+                return None
+        return path
+
+    def _ctx_args(self):
+        c = self.ctx_var.get().strip()
+        return ["--ctx", c] if c.isdigit() else []
+
+    def write_log(self, text):
+        """Append dofit's output; a carriage return (download progress) rewrites the line."""
+        self.log.configure(state="normal")
+        for i, piece in enumerate(text.replace("\r\n", "\n").split("\r")):
+            if i > 0:
+                self._log_cr = True
+            if piece and self._log_cr:
+                if not piece.startswith("\n"):
+                    self.log.delete("end-1c linestart", "end-1c")
+                self._log_cr = False
+            self.log.insert("end", piece)
+        self.log.configure(state="disabled")
+        self.log.see("end")
+
+    def log_line(self, text):
+        self.write_log(("" if self.log.index("end-1c").endswith(".0") else "\n") + text + "\n")
+
+    def run_task(self, *args):
+        if self.task and self.task.running():
+            messagebox.showinfo("Dofit", "Still busy with the last check; wait a moment.")
+            return
+        self.log_line(f"> dofit {' '.join(args)}")
+
+        def done(code):
+            self.ui(self.log_line, "" if code == 0 else f"(stopped with code {code})")
+        self.task = Proc(args, lambda t: self.ui(self.write_log, t), done)
+
+    def plan(self):
+        spec = self.model_spec()
+        if spec:
+            self.run_task("plan", spec, *self._ctx_args())
+
+    def recommend(self):
+        text = self.search_var.get().strip()
+        self.run_task("recommend", *(["--search", text] if text else []))
+
+    def start(self):
+        spec = self.model_spec()
+        if not spec:
+            return
+        if self.server and self.server.running():
+            if not messagebox.askyesno("Dofit", "A model is already running. Stop it and start "
+                                       "this one?"):
+                return
+            self.stopping = True
+            self.server.stop()       # `dofit run` waits for the port to be free
+        port = self.port_var.get().strip()
+        if not port.isdigit():
+            port = "8080"
+        self.ready_port = None
+        self.stopping = False
+        self._out_tail = ""
+        self.save_settings()
+        self.log_line(f"> dofit run {spec} --port {port}")
+        self.status_var.set("Starting ... (see the log below)")
+        self.stop_btn.configure(state="normal")
+        self.update_target()
+        self.server_gen += 1
+        gen = self.server_gen
+        self.server = Proc(["run", spec, "--port", port, *self._ctx_args()],
+                           lambda t: self.ui(self._server_output, t, int(port), gen),
+                           lambda code: self.ui(self._server_exit, code, gen))
+
+    def _server_output(self, text, port, gen):
+        self.write_log(text.replace("Press Ctrl+C to stop.\n", ""))
+        if gen != self.server_gen:          # the model being replaced, still stopping
+            return
+        self._out_tail = (self._out_tail + text)[-400:]
+        if self.ready_port is None and "Ready in" in self._out_tail:
+            self.ready_port = port
+            self.status_var.set(f"Running on port {port}")
+            self.update_target()
+
+    def _server_exit(self, code, gen):
+        if gen != self.server_gen:
+            return
+        self.ready_port = None
+        self.stop_btn.configure(state="disabled")
+        self.status_var.set("No model running" if self.stopping or code == 0
+                            else "Did not start: see the log")
+        self.log_line("Model stopped.")
+        self.update_target()
+
+    def stop_server(self):
+        if self.server:
+            self.status_var.set("Stopping ...")
+            self.stopping = True
+            self.server.stop()
+
+    # ------------------------------------------------------------- cloud AI --
+    def provider(self):
+        return cloud.PROVIDERS[self.provider_var.get()]
+
+    def provider_changed(self, initial=False):
+        name = self.provider_var.get()
+        prov = self.provider()
+        last = self.cfg.get("last", {})
+        self.key_var.set(self.keys.get(name) or cloud.env_key(name))
+        bases = self.cfg.get("bases", {})
+        self.base_var.set(bases.get(name, prov["base"]))
+        self.base_entry.configure(state="normal" if not prov["key_url"] else "readonly")
+        self.key_link.configure(state="normal" if prov["key_url"] else "disabled")
+        models = list(prov["models"])
+        saved = self.cfg.get("models", {}).get(name)
+        if saved and saved not in models:
+            models.insert(0, saved)
+        self.model_box.configure(values=models)
+        self.model_var.set(saved or (models[0] if models else ""))
+        envs = " or ".join(prov["env"])
+        note = (f"Your messages are sent to {name.split(' (')[0]} over the internet and are "
+                f"billed to this key.")
+        if envs:
+            note += f" The key can also come from the {envs} environment variable."
+        if not prov["key_url"]:
+            note = ("Any server that speaks the OpenAI chat API: Ollama "
+                    "(http://localhost:11434/v1), LM Studio (http://localhost:1234/v1), Jan, "
+                    "vLLM, or a cloud service. Leave the key empty if it needs none.")
+        self.cloud_note.set(note)
+        if not initial:
+            self.update_target()
+
+    def open_key_page(self):
+        url = self.provider()["key_url"]
+        if url:
+            webbrowser.open(url)
+
+    def refresh_models(self):
+        prov = self.provider()
+        key, base = self.key_var.get().strip(), self.base_var.get().strip()
+        if prov["key_url"] and not key:
+            messagebox.showinfo("Dofit", "Enter the API key first.")
+            return
+        self.model_box.configure(values=["loading ..."])
+
+        def work():
+            try:
+                models, err = cloud.list_models(prov["kind"], base, key), None
+            except Exception as e:
+                models, err = [], e
+            self.ui(self._show_models, models, err)
+        self._bg(work)
+
+    def _show_models(self, models, err):
+        if err:
+            self.model_box.configure(values=list(self.provider()["models"]))
+            messagebox.showerror("Dofit", f"Could not list the models:\n{err}")
+            return
+        self.model_box.configure(values=models)
+        if models and self.model_var.get() not in models:
+            self.model_var.set(models[0])
+
+    # ----------------------------------------------------------------- chat --
+    def is_local(self):
+        return self.nb.select() == str(self.local_tab)
+
+    def target(self):
+        """(kind, base, key, model, label) of what the chat talks to, or a reason it cannot."""
+        if self.is_local():
+            if not self.ready_port:
+                return None, "Local AI: start a model first"
+            base = f"http://127.0.0.1:{self.ready_port}/v1"
+            return ("openai", base, "", "local", "this PC"), None
+        prov = self.provider()
+        model = self.model_var.get().strip()
+        label = f"{self.provider_var.get().split(' (')[0]} · {model or 'no model chosen'}"
+        return (prov["kind"], self.base_var.get().strip(), self.key_var.get().strip(),
+                model, label), None
+
+    def update_target(self):
+        t, why = self.target()
+        self.target_var.set(f"Chatting with: {t[4]}" if t else why)
+
+    def _enter(self, event):
+        if event.state & 0x1:            # Shift: new line
+            return None
+        self.send()
+        return "break"
+
+    def chat_write(self, text, *tags):
+        self.chat.configure(state="normal")
+        self.chat.insert("end", text, tags)
+        self.chat.configure(state="disabled")
+        self.chat.see("end")
+
+    def new_chat(self):
+        if self.answering:
+            return
+        self.history = []
+        self.chat.configure(state="normal")
+        self.chat.delete("1.0", "end")
+        self.chat.configure(state="disabled")
+
+    def send(self):
+        if self.answering:
+            return
+        text = self.input.get("1.0", "end").strip()
+        if not text:
+            return
+        t, why = self.target()
+        if not t:
+            messagebox.showinfo("Dofit", why + ".")
+            return
+        kind, base, key, model, label = t
+        if not self.is_local() and self.provider()["key_url"] and not key:
+            messagebox.showinfo("Dofit", "Enter your API key for this service.")
+            return
+        if not model:
+            messagebox.showinfo("Dofit", "Choose a model.")
+            return
+        self.save_settings()
+        self.input.delete("1.0", "end")
+        self.history.append({"role": "user", "content": text})
+        self.chat_write("You\n", "who", "you")
+        self.chat_write(text + "\n")
+        self.chat_write(f"{label}\n", "who")
+        self.answering, self.stop_answer = True, False
+        self.send_btn.configure(state="disabled")
+        self.halt_btn.configure(state="normal")
+        messages = list(self.history)
+        system = self.system_var.get().strip()
+
+        def work():
+            answer, err, last = [], None, None
+            try:
+                for what, piece in cloud.stream_chat(kind, base, key, model, messages, system,
+                                                     stop=lambda: self.stop_answer):
+                    if what == "text":
+                        if last == "think":
+                            self.ui(self.chat_write, "\n")
+                        answer.append(piece)
+                        self.ui(self.chat_write, piece)
+                    else:
+                        self.ui(self.chat_write, piece, "think")
+                    last = what
+            except Exception as e:
+                err = e
+            self.ui(self._answer_done, "".join(answer), err)
+        self._bg(work)
+
+    def _answer_done(self, answer, err):
+        if err:
+            self.chat_write(f"\n[{err}]", "error")
+        if self.stop_answer:
+            self.chat_write(" [stopped]", "error")
+        self.chat_write("\n")
+        if answer:
+            self.history.append({"role": "assistant", "content": answer})
+        else:                               # keep user/assistant turns alternating
+            self.history.pop()
+        self.answering = False
+        self.send_btn.configure(state="normal")
+        self.halt_btn.configure(state="disabled")
+        self.input.focus_set()
+
+    def halt(self):
+        self.stop_answer = True
+
+    # ------------------------------------------------------------- settings --
+    def save_settings(self):
+        name = self.provider_var.get()
+        key = self.key_var.get().strip()
+        if self.remember_key.get() and key and key != cloud.env_key(name):
+            self.keys[name] = key
+        elif not self.remember_key.get():
+            self.keys.pop(name, None)
+        cfg = dict(self.cfg)
+        cfg["keys"] = self.keys
+        cfg.setdefault("models", {})[name] = self.model_var.get().strip()
+        if not self.provider()["key_url"]:
+            cfg.setdefault("bases", {})[name] = self.base_var.get().strip()
+        cfg["last"] = {"tab": "local" if self.is_local() else "cloud", "provider": name,
+                       "source": self.source.get(), "file": self.file_var.get().strip(),
+                       "port": self.port_var.get().strip(), "system": self.system_var.get()}
+        self.cfg = cfg
+        try:
+            cloud.save_config(cfg)
+        except OSError as e:
+            self.log_line(f"could not save settings: {e}")
+
+    def close(self):
+        if self.server and self.server.running():
+            if not messagebox.askyesno("Dofit", "A model is running. Stop it and quit?"):
+                return
+            self.server.stop()
+        if self.task and self.task.running():
+            self.task.stop()
+        self.save_settings()
+        self.root.destroy()
+
+
+def main(argv=None):
+    if tk is None:
+        sys.exit("The window needs tkinter, which this Python lacks. On Debian/Ubuntu: "
+                 "sudo apt install python3-tk; on Fedora: sudo dnf install python3-tkinter. "
+                 "On Windows, reinstall Python from python.org with 'tcl/tk' ticked.")
+    if IS_WINDOWS:
+        try:                                   # sharp text on high-DPI screens
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):
+            pass
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        sys.exit(f"cannot open a window: {e} (no desktop session?)")
+    App(root)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

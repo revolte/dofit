@@ -90,6 +90,25 @@ only about 4 billion are used for each token. These models are the best fit for
 small machines: dofit keeps the always-used parts on the GPU and the rarely-used
 "experts" in RAM.
 
+## The window
+
+Prefer clicking to typing? `dofit gui` opens a window (`dofit-gui` does the same, and on
+Windows opens without a terminal). It works on Windows, Linux and macOS with nothing else to
+install; on Linux, tkinter may be a separate package (`sudo apt install python3-tk`).
+
+- **Local AI (this PC):** pick a model from **Hugging Face** (search, or "Best for my PC"),
+  one **already downloaded** (Ollama, LM Studio, Hugging Face and dofit's folders), or **your
+  own `.gguf` file** (a fine-tune or merge you made: convert other formats with llama.cpp's
+  `convert_hf_to_gguf.py` first). "Check fit" shows the plan; "Start" downloads the model if
+  needed and runs it with `dofit run`; "Stop" shuts it down.
+- **Cloud AI:** Claude, ChatGPT, Gemini, Mistral, DeepSeek, Grok, Groq, OpenRouter, or any
+  OpenAI-compatible server (Ollama, LM Studio, vLLM, ...). Paste your API key (or set
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...); "Refresh list" shows the
+  models your key can use. Keys are saved only if you tick "Remember on this PC", in
+  `~/.config/dofit/gui.json`, readable only by you.
+
+The chat on the right talks to whichever tab is open, and shows a model's reasoning in grey.
+
 ## Commands
 
 Sizes are in decimal GB (10^9 bytes), as on Hugging Face, Ollama and LM Studio; an "8 GB" GPU

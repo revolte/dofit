@@ -16,6 +16,8 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: End Users/Desktop",
     "Environment :: Console",
+    "Environment :: X11 Applications",
+    "Environment :: Win32 (MS Windows)",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
@@ -28,6 +30,9 @@ Issues = "https://github.com/revolte/dofit/issues"
 
 [project.scripts]
 dofit = "dofit.cli:main"
+
+[project.gui-scripts]
+dofit-gui = "dofit.gui:main"
 
 [tool.setuptools]
 packages = ["dofit"]
