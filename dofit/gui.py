@@ -803,6 +803,17 @@ class App:
         self.root.destroy()
 
 
+def set_icon(root):
+    """Dofit's icon on the window, the taskbar and Alt+Tab, in every size the system may ask for."""
+    from .icon import PNG
+    try:
+        root._icons = [tk.PhotoImage(master=root, data=data, format="png")
+                       for _, data in sorted(PNG.items(), reverse=True)]
+        root.iconphoto(True, *root._icons)
+    except tk.TclError:                        # a Tk without PNG support: keep its own icon
+        pass
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="dofit gui", description="Open the Dofit window.")
@@ -828,10 +839,15 @@ def main(argv=None):
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
+        try:                                   # taskbar: Dofit's icon, not Python's
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Dofit.Dofit")
+        except (AttributeError, OSError):
+            pass
     try:
         root = tk.Tk(className="dofit")     # window class "Dofit": the dock matches it to the launcher
     except tk.TclError as e:
         sys.exit(f"cannot open a window: {e} (no desktop session?)")
+    set_icon(root)
     App(root)
     root.mainloop()
     return 0

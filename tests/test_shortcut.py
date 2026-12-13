@@ -68,6 +68,20 @@ class Windows(unittest.TestCase):
                 shortcut.add_windows(["x.exe"], run=run)
 
 
+class WindowIcon(unittest.TestCase):
+    def test_pngs_are_square_rgba_of_their_size(self):
+        import base64
+        import struct
+        from dofit.icon import PNG
+        self.assertIn(16, PNG)
+        self.assertIn(256, PNG)
+        for size, data in PNG.items():
+            raw = base64.b64decode(data)
+            self.assertEqual(raw[:8], b"\x89PNG\r\n\x1a\n")
+            w, h, depth, color = struct.unpack(">IIBB", raw[16:26])
+            self.assertEqual((w, h, depth, color), (size, size, 8, 6))   # 8-bit RGBA
+
+
 class Other(unittest.TestCase):
     def test_macos_says_not_yet(self):
         with mock.patch.object(shortcut.platform, "system", return_value="Darwin"):
