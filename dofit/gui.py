@@ -337,9 +337,10 @@ class App:
         top = ttk.Frame(f)
         top.pack(fill="x")
         self.target_var = tk.StringVar()
-        ttk.Label(top, textvariable=self.target_var, style="Status.TLabel").pack(side="left")
+        # buttons first: when the window is narrow the label is cut, not the buttons
         ttk.Button(top, text="About", command=self.about).pack(side="right", padx=(4, 0))
         ttk.Button(top, text="New chat", command=self.new_chat).pack(side="right")
+        ttk.Label(top, textvariable=self.target_var, style="Status.TLabel").pack(side="left")
 
         r = ttk.Frame(f)
         r.pack(fill="x", pady=(6, 0))

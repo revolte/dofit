@@ -68,7 +68,8 @@ class CloudError(Exception):
 
 # ------------------------------------------------------------------ settings --
 
-def load_config(path=CONFIG_PATH):
+def load_config(path=None):
+    path = path or CONFIG_PATH          # looked up now, so tests can point it elsewhere
     try:
         with open(path, encoding="utf-8") as f:
             cfg = json.load(f)
@@ -77,8 +78,9 @@ def load_config(path=CONFIG_PATH):
         return {}
 
 
-def save_config(cfg, path=CONFIG_PATH):
+def save_config(cfg, path=None):
     """Write the settings readable only by this user (they can hold API keys)."""
+    path = path or CONFIG_PATH
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

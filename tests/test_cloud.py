@@ -118,6 +118,14 @@ class Settings(unittest.TestCase):
             if os.name != "nt":
                 self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
+    def test_path_is_looked_up_at_call_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "gui.json")
+            with mock.patch.object(cloud, "CONFIG_PATH", path):
+                cloud.save_config({"x": 1})
+                self.assertEqual(cloud.load_config(), {"x": 1})
+            self.assertTrue(os.path.isfile(path))
+
     def test_env_key(self):
         with mock.patch.dict(os.environ, {"GOOGLE_API_KEY": "g"}, clear=False):
             os.environ.pop("GEMINI_API_KEY", None)
