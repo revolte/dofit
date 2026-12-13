@@ -32,6 +32,8 @@ except ImportError:          # Debian/Ubuntu ship tkinter separately
     tk = None
 
 IS_WINDOWS = os.name == "nt"
+AUTHOR = "revolte"
+HOMEPAGE = "https://github.com/revolte/dofit"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CONTEXTS = ["auto", "4096", "8192", "16384", "32768", "65536", "131072"]
 SOURCES = [("hf", "Hugging Face"), ("local", "Already downloaded"), ("file", "My own file")]
@@ -336,6 +338,7 @@ class App:
         top.pack(fill="x")
         self.target_var = tk.StringVar()
         ttk.Label(top, textvariable=self.target_var, style="Status.TLabel").pack(side="left")
+        ttk.Button(top, text="About", command=self.about).pack(side="right", padx=(4, 0))
         ttk.Button(top, text="New chat", command=self.new_chat).pack(side="right")
 
         r = ttk.Frame(f)
@@ -769,6 +772,37 @@ class App:
 
     def halt(self):
         self.stop_answer = True
+
+    # ---------------------------------------------------------------- about --
+    def about(self):
+        if getattr(self, "_about", None) and self._about.winfo_exists():
+            self._about.lift()
+            return
+        win = self._about = tk.Toplevel(self.root)
+        win.title("About Dofit")
+        win.resizable(False, False)
+        win.transient(self.root)
+        f = ttk.Frame(win, padding=20)
+        f.pack(fill="both", expand=True)
+        icon = next((i for i in getattr(self.root, "_icons", []) if i.width() == 64), None)
+        if icon:
+            ttk.Label(f, image=icon).pack()
+        ttk.Label(f, text="Dofit", font=("TkDefaultFont", 16, "bold")).pack(pady=(8, 0))
+        ttk.Label(f, text=f"Version {__version__}", style="Hint.TLabel").pack()
+        ttk.Label(f, text="Run big AI models on the computer you already have,\n"
+                          "or chat with a cloud AI.", justify="center").pack(pady=10)
+        ttk.Label(f, text=f"Made by {AUTHOR}").pack()
+        link = ttk.Label(f, text=HOMEPAGE, foreground="#1a5fb4", cursor="hand2",
+                         font=("TkDefaultFont", 10, "underline"))
+        link.pack(pady=(2, 0))
+        link.bind("<Button-1>", lambda e: webbrowser.open(HOMEPAGE))
+        ttk.Label(f, text="Free and open source, MIT License", style="Hint.TLabel").pack(pady=(10, 0))
+        ttk.Button(f, text="Close", command=win.destroy).pack(pady=(14, 0))
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.update_idletasks()                 # centre it on the main window
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_height()) // 3
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
 
     # ------------------------------------------------------------- settings --
     def save_settings(self):
