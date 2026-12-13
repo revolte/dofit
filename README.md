@@ -109,6 +109,10 @@ install; on Linux, tkinter may be a separate package (`sudo apt install python3-
 
 The chat on the right talks to whichever tab is open, and shows a model's reasoning in grey.
 
+`dofit gui --shortcut` adds Dofit to your app menu (Show Apps on GNOME, the menu on KDE and
+others) or, on Windows, to the Start menu, so you can open it without a terminal.
+`dofit gui --remove-shortcut` takes it away.
+
 ## Commands
 
 Sizes are in decimal GB (10^9 bytes), as on Hugging Face, Ollama and LM Studio; an "8 GB" GPU

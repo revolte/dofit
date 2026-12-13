@@ -1,6 +1,8 @@
 """Dofit window: run a model on this PC, or chat with a cloud AI.
 
   dofit gui            (or `dofit-gui`, which opens without a terminal window on Windows)
+  dofit gui --shortcut         add Dofit to the app menu (Linux) or Start menu (Windows)
+  dofit gui --remove-shortcut  take it away again
 
 Left, two tabs:
   - Local AI: a model from Hugging Face, one already downloaded (Ollama, LM Studio,
@@ -802,6 +804,20 @@ class App:
 
 
 def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(prog="dofit gui", description="Open the Dofit window.")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--shortcut", action="store_true",
+                   help="add Dofit to the app menu (Linux: Show Apps) or the Start menu (Windows)")
+    g.add_argument("--remove-shortcut", action="store_true", help="remove that shortcut")
+    a = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    if a.shortcut or a.remove_shortcut:
+        from . import shortcut
+        try:
+            print(shortcut.add() if a.shortcut else shortcut.remove())
+        except OSError as e:
+            sys.exit(f"cannot {'add' if a.shortcut else 'remove'} the shortcut: {e}")
+        return 0
     if tk is None:
         sys.exit("The window needs tkinter, which this Python lacks. On Debian/Ubuntu: "
                  "sudo apt install python3-tk; on Fedora: sudo dnf install python3-tkinter. "
