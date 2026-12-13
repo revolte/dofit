@@ -36,10 +36,25 @@ AUTHOR = "revolte"
 HOMEPAGE = "https://github.com/revolte/dofit"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CONTEXTS = ["auto", "4096", "8192", "16384", "32768", "65536", "131072"]
-SOURCES = [("hf", "Hugging Face"), ("local", "Already downloaded"), ("file", "My own file")]
+SOURCES = [("hf", "Hugging Face"), ("local", "Downloaded"), ("file", "My own file")]
+BG, ACCENT, ACCENT_DARK = "#f5f6f8", "#5b4ef0", "#4537d6"     # the icon's blue-violet
 OWN_FILE_HINT = ("A GGUF file you downloaded or made yourself (a fine-tune, a merge, ...). "
                  "A model in another format (safetensors) must be converted first with "
                  "llama.cpp's convert_hf_to_gguf.py.")
+
+
+def autowrap(label):
+    """Wrap a label's text to its current width (a fixed wraplength breaks lines too early
+    or too late as the window is resized)."""
+    label.bind("<Configure>", lambda e: label.configure(wraplength=max(120, e.width - 4)))
+    return label
+
+
+def listbox(parent, height):
+    return tk.Listbox(parent, height=height, exportselection=False, relief="flat",
+                      highlightthickness=1, highlightbackground="#c9ccd3",
+                      highlightcolor=ACCENT, selectbackground=ACCENT, selectforeground="white",
+                      activestyle="none", background="white", borderwidth=0)
 
 
 def gb(n):
@@ -134,8 +149,9 @@ class App:
         self._log_cr = False
 
         root.title(f"Dofit {__version__}")
-        root.geometry("1180x760")
-        root.minsize(900, 560)
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.geometry(f"{min(1320, sw - 60)}x{min(900, sh - 120)}")
+        root.minsize(900, 620)
         self._style()
         self._build()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -148,6 +164,17 @@ class App:
         style = ttk.Style(self.root)
         if not IS_WINDOWS and "clam" in style.theme_names():
             style.theme_use("clam")
+        if style.theme_use() == "clam":           # Windows keeps its native look
+            self.root.configure(background=BG)
+            style.configure(".", background=BG)
+            style.configure("TNotebook", background=BG, borderwidth=0)
+            style.configure("TNotebook.Tab", padding=(12, 5))
+            style.map("TNotebook.Tab", background=[("selected", "white"), ("!selected", "#e3e5ea")])
+            style.configure("TButton", padding=(10, 4))
+        style.configure("Accent.TButton", foreground="white", background=ACCENT,
+                        bordercolor=ACCENT_DARK, padding=(14, 4))
+        style.map("Accent.TButton", background=[("disabled", "#b9b4f0"), ("pressed", ACCENT_DARK),
+                                                ("active", ACCENT_DARK)])
         style.configure("Hint.TLabel", foreground="#666")
         style.configure("Status.TLabel", font=("TkDefaultFont", 10, "bold"))
 
@@ -173,6 +200,8 @@ class App:
         right = ttk.Frame(pw)
         pw.add(left, weight=2)
         pw.add(right, weight=3)
+        # start with the chat a bit wider than the controls (Tk splits by requested size)
+        self.root.after(150, lambda: pw.sashpos(0, int(pw.winfo_width() * 0.46)))
 
         self.nb = ttk.Notebook(left)
         self.nb.pack(fill="both", expand=True)
@@ -191,17 +220,56 @@ class App:
 
     def _build_local(self, f):
         self.hw_var = tk.StringVar(value="Looking at this computer ...")
-        ttk.Label(f, textvariable=self.hw_var, style="Hint.TLabel", wraplength=420,
-                  justify="left").pack(anchor="w", fill="x")
+        autowrap(ttk.Label(f, textvariable=self.hw_var, style="Hint.TLabel",
+                           justify="left")).grid(row=0, column=0, sticky="ew")
+        # Rows: model choice, options, buttons, status, log. Only the model choice and the
+        # log have weight, so on a small screen they shrink and the buttons always show.
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(1, weight=3, minsize=150)
+        f.rowconfigure(5, weight=2, minsize=60)
+        lf = ttk.Frame(f)
+        lf.grid(row=5, column=0, sticky="nsew")
+        self.log = tk.Text(lf, height=6, wrap="word", font=("TkFixedFont", 9),
+                           state="disabled", relief="flat", background="#1e1e2e",
+                           foreground="#dde", insertbackground="#dde", padx=6, pady=4,
+                           highlightthickness=0, borderwidth=0)
+        sb = ttk.Scrollbar(lf, command=self.log.yview)
+        self.log.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
+
+        self.status_var = tk.StringVar(value="No model running")
+        ttk.Label(f, textvariable=self.status_var, style="Status.TLabel").grid(
+            row=4, column=0, sticky="w", pady=(2, 6))
+
+        btns = ttk.Frame(f)
+        btns.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        self.plan_btn = ttk.Button(btns, text="Check fit", command=self.plan)
+        self.plan_btn.pack(side="left")
+        self.start_btn = ttk.Button(btns, text="Start", command=self.start, style="Accent.TButton")
+        self.start_btn.pack(side="left", padx=4)
+        self.stop_btn = ttk.Button(btns, text="Stop", command=self.stop_server, state="disabled")
+        self.stop_btn.pack(side="left")
+
+        opts = ttk.Frame(f)
+        opts.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        ttk.Label(opts, text="Context (tokens):").pack(side="left")
+        self.ctx_var = tk.StringVar(value="auto")
+        ttk.Combobox(opts, textvariable=self.ctx_var, values=CONTEXTS, width=8).pack(
+            side="left", padx=(4, 12))
+        ttk.Label(opts, text="Port:").pack(side="left")
+        self.port_var = tk.StringVar(value=str(self.cfg.get("last", {}).get("port", 8080)))
+        ttk.Spinbox(opts, from_=1024, to=65535, textvariable=self.port_var, width=7).pack(
+            side="left", padx=4)
 
         box = ttk.LabelFrame(f, text="Where does the model come from?", padding=6)
-        box.pack(fill="x", pady=(8, 4))
+        box.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
         self.source = tk.StringVar(value=self.cfg.get("last", {}).get("source", "hf"))
         row = ttk.Frame(box)
         row.pack(fill="x")
         for key, text in SOURCES:
             ttk.Radiobutton(row, text=text, value=key, variable=self.source,
-                            command=self.show_source).pack(side="left", padx=(0, 10))
+                            command=self.show_source).pack(side="left", padx=(0, 12))
 
         self.src_frames = {}
         holder = ttk.Frame(box)
@@ -212,34 +280,35 @@ class App:
         r = ttk.Frame(hf_f)
         r.pack(fill="x")
         self.search_var = tk.StringVar()
+        ttk.Button(r, text="Best for my PC", command=self.recommend).pack(side="right", padx=(4, 0))
+        ttk.Button(r, text="Search", command=self.search_hf).pack(side="right", padx=(4, 0))
         e = ttk.Entry(r, textvariable=self.search_var)
         e.pack(side="left", fill="x", expand=True)
         e.bind("<Return>", lambda ev: self.search_hf())
-        ttk.Button(r, text="Search", command=self.search_hf).pack(side="left", padx=(4, 0))
-        ttk.Button(r, text="Best for my PC", command=self.recommend).pack(side="left", padx=(4, 0))
-        self.repo_list = tk.Listbox(hf_f, height=7, exportselection=False)
-        self.repo_list.pack(fill="both", expand=True, pady=4)
-        self.repo_list.bind("<<ListboxSelect>>", lambda ev: self.load_variants())
+        autowrap(ttk.Label(hf_f, text="Smaller files run faster and need less memory; Q4_K_M "
+                                      "is a good balance. Only the file's header is read until "
+                                      "you press Start.", style="Hint.TLabel",
+                           justify="left")).pack(side="bottom", anchor="w", fill="x", pady=(4, 0))
         r = ttk.Frame(hf_f)
-        r.pack(fill="x")
+        r.pack(side="bottom", fill="x")
         ttk.Label(r, text="Size / quality:").pack(side="left")
         self.quant_var = tk.StringVar()
         self.quant_box = ttk.Combobox(r, textvariable=self.quant_var, state="readonly")
         self.quant_box.pack(side="left", fill="x", expand=True, padx=(4, 0))
-        ttk.Label(hf_f, text="Smaller files run faster and need less memory; Q4_K_M is a good "
-                             "balance. Only the file's header is read until you press Start.",
-                  style="Hint.TLabel", wraplength=400, justify="left").pack(anchor="w", pady=(4, 0))
+        self.repo_list = listbox(hf_f, height=5)
+        self.repo_list.pack(fill="both", expand=True, pady=4)
+        self.repo_list.bind("<<ListboxSelect>>", lambda ev: self.load_variants())
         self.src_frames["hf"] = hf_f
 
         # Already downloaded
         loc_f = ttk.Frame(holder)
-        self.local_box = tk.Listbox(loc_f, height=9, exportselection=False)
-        self.local_box.pack(fill="both", expand=True)
         r = ttk.Frame(loc_f)
-        r.pack(fill="x", pady=(4, 0))
-        ttk.Label(r, text="From Ollama, LM Studio, Hugging Face and dofit's folders.",
-                  style="Hint.TLabel").pack(side="left")
+        r.pack(side="bottom", fill="x", pady=(4, 0))
         ttk.Button(r, text="Refresh", command=self.refresh_local).pack(side="right")
+        autowrap(ttk.Label(r, text="From Ollama, LM Studio, Hugging Face and dofit's folders.",
+                           style="Hint.TLabel")).pack(side="left", fill="x", expand=True)
+        self.local_box = listbox(loc_f, height=6)
+        self.local_box.pack(fill="both", expand=True)
         self.src_frames["local"] = loc_f
 
         # Own file
@@ -247,44 +316,11 @@ class App:
         r = ttk.Frame(file_f)
         r.pack(fill="x")
         self.file_var = tk.StringVar(value=self.cfg.get("last", {}).get("file", ""))
+        ttk.Button(r, text="Browse ...", command=self.browse).pack(side="right", padx=(4, 0))
         ttk.Entry(r, textvariable=self.file_var).pack(side="left", fill="x", expand=True)
-        ttk.Button(r, text="Browse ...", command=self.browse).pack(side="left", padx=(4, 0))
-        ttk.Label(file_f, text=OWN_FILE_HINT, style="Hint.TLabel", wraplength=400,
-                  justify="left").pack(anchor="w", pady=(6, 0))
+        autowrap(ttk.Label(file_f, text=OWN_FILE_HINT, style="Hint.TLabel",
+                           justify="left")).pack(anchor="w", fill="x", pady=(6, 0))
         self.src_frames["file"] = file_f
-
-        opts = ttk.Frame(f)
-        opts.pack(fill="x", pady=4)
-        ttk.Label(opts, text="Context (tokens):").pack(side="left")
-        self.ctx_var = tk.StringVar(value="auto")
-        ttk.Combobox(opts, textvariable=self.ctx_var, values=CONTEXTS, width=8).pack(
-            side="left", padx=(4, 12))
-        ttk.Label(opts, text="Port:").pack(side="left")
-        self.port_var = tk.StringVar(value=str(self.cfg.get("last", {}).get("port", 8080)))
-        ttk.Spinbox(opts, from_=1024, to=65535, textvariable=self.port_var, width=7).pack(
-            side="left", padx=4)
-
-        btns = ttk.Frame(f)
-        btns.pack(fill="x", pady=4)
-        self.plan_btn = ttk.Button(btns, text="Check fit", command=self.plan)
-        self.plan_btn.pack(side="left")
-        self.start_btn = ttk.Button(btns, text="Start", command=self.start)
-        self.start_btn.pack(side="left", padx=4)
-        self.stop_btn = ttk.Button(btns, text="Stop", command=self.stop_server, state="disabled")
-        self.stop_btn.pack(side="left")
-        self.status_var = tk.StringVar(value="No model running")
-        ttk.Label(btns, textvariable=self.status_var, style="Status.TLabel").pack(
-            side="left", padx=10)
-
-        lf = ttk.Frame(f)
-        lf.pack(fill="both", expand=True)
-        self.log = tk.Text(lf, height=10, wrap="word", font=("TkFixedFont", 9),
-                           state="disabled", relief="flat", background="#1e1e1e",
-                           foreground="#ddd", insertbackground="#ddd")
-        sb = ttk.Scrollbar(lf, command=self.log.yview)
-        self.log.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.log.pack(side="left", fill="both", expand=True)
         self.show_source()
 
     def _build_cloud(self, f):
@@ -328,8 +364,8 @@ class App:
             row=4, column=2, padx=(4, 0))
 
         self.cloud_note = tk.StringVar()
-        ttk.Label(f, textvariable=self.cloud_note, style="Hint.TLabel", wraplength=420,
-                  justify="left").grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        autowrap(ttk.Label(f, textvariable=self.cloud_note, style="Hint.TLabel",
+                           justify="left")).grid(row=5, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         f.columnconfigure(1, weight=1)
         self.provider_changed(initial=True)
 
@@ -340,7 +376,8 @@ class App:
         # buttons first: when the window is narrow the label is cut, not the buttons
         ttk.Button(top, text="About", command=self.about).pack(side="right", padx=(4, 0))
         ttk.Button(top, text="New chat", command=self.new_chat).pack(side="right")
-        ttk.Label(top, textvariable=self.target_var, style="Status.TLabel").pack(side="left")
+        autowrap(ttk.Label(top, textvariable=self.target_var, style="Status.TLabel")).pack(
+            side="left", fill="x", expand=True)
 
         r = ttk.Frame(f)
         r.pack(fill="x", pady=(6, 0))
@@ -351,8 +388,10 @@ class App:
 
         cf = ttk.Frame(f)
         cf.pack(fill="both", expand=True, pady=6)
-        self.chat = tk.Text(cf, wrap="word", state="disabled", padx=8, pady=6,
-                            font=("TkDefaultFont", 11), relief="flat")
+        self.chat = tk.Text(cf, wrap="word", state="disabled", padx=12, pady=8,
+                            font=("TkDefaultFont", 11), relief="flat", background="white",
+                            highlightthickness=1, highlightbackground="#c9ccd3",
+                            highlightcolor="#c9ccd3", borderwidth=0)
         sb = ttk.Scrollbar(cf, command=self.chat.yview)
         self.chat.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
@@ -364,12 +403,15 @@ class App:
 
         bottom = ttk.Frame(f)
         bottom.pack(fill="x")
-        self.input = tk.Text(bottom, height=4, wrap="word", font=("TkDefaultFont", 11))
+        self.input = tk.Text(bottom, height=4, wrap="word", font=("TkDefaultFont", 11),
+                             relief="flat", background="white", padx=8, pady=6, borderwidth=0,
+                             highlightthickness=1, highlightbackground="#c9ccd3",
+                             highlightcolor=ACCENT)
         self.input.pack(side="left", fill="x", expand=True)
         self.input.bind("<Return>", self._enter)
         col = ttk.Frame(bottom)
         col.pack(side="left", padx=(6, 0), fill="y")
-        self.send_btn = ttk.Button(col, text="Send", command=self.send)
+        self.send_btn = ttk.Button(col, text="Send", command=self.send, style="Accent.TButton")
         self.send_btn.pack(fill="x")
         self.halt_btn = ttk.Button(col, text="Stop", command=self.halt, state="disabled")
         self.halt_btn.pack(fill="x", pady=(4, 0))
