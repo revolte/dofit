@@ -19,7 +19,7 @@ import os
 import sys
 
 from . import __version__, hardware, planner
-from .gguf_reader import read_gguf
+from .gguf_reader import MissingPartError, read_gguf
 
 GiB = 1024 ** 3
 OLLAMA_DIRS = [os.path.normpath(os.path.expanduser("~/.ollama/models")), "/usr/share/ollama/.ollama/models",
@@ -220,6 +220,14 @@ def _safe_console():
 
 
 def main(argv=None):
+    try:
+        return _main(argv)
+    except MissingPartError as e:     # a message, not a traceback
+        print(f"dofit: {e}", file=sys.stderr)
+        return 1
+
+
+def _main(argv=None):
     _safe_console()
     for path in migrate_old_dirs():
         print(f"moved from the old modelfit folder: {path}", file=sys.stderr)

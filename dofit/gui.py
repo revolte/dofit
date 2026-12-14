@@ -25,6 +25,7 @@ import threading
 import webbrowser
 
 from . import __version__, cloud
+from .gguf_reader import missing_parts, shard_paths
 
 try:
     import tkinter as tk
@@ -615,6 +616,19 @@ class App:
             if not messagebox.askyesno("Dofit", "This file does not end in .gguf. Dofit only "
                                        "runs GGUF models. Try anyway?"):
                 return None
+        missing = missing_parts(path)
+        if missing:
+            folder = os.path.dirname(path)
+            busy = [f for f in os.listdir(folder)
+                    if f.endswith((".crdownload", ".part", ".download", ".partial"))]
+            messagebox.showinfo("Dofit", (
+                f"This model is split into {len(shard_paths(path))} files, and "
+                f"{len(missing)} of them are not in the folder yet:\n\n"
+                + "\n".join(os.path.basename(m) for m in missing)
+                + f"\n\nPut every part in {folder}."
+                + ("\n\nA download is still running there; wait until it finishes, and check "
+                   "that the finished file keeps its .gguf name." if busy else "")))
+            return None
         return path
 
     def _ctx_args(self):

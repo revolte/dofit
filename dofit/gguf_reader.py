@@ -106,13 +106,31 @@ def shard_paths(path):
     return [path[:m.start()] + f"-{i:05d}-of-{n:05d}.gguf" for i in range(1, n + 1)]
 
 
+class MissingPartError(FileNotFoundError):
+    """A split model ('...-00002-of-00003.gguf') with some of its files not on disk."""
+
+    def __init__(self, path, missing):
+        self.path, self.missing = path, missing
+        names = ", ".join(os.path.basename(m) for m in missing)
+        super().__init__(
+            f"{os.path.basename(path)} is one part of a model split in "
+            f"{len(shard_paths(path))} files; missing in {os.path.dirname(path) or '.'}: {names}. "
+            "Put every part in the same folder (a download still running? wait until it ends).")
+
+
+def missing_parts(path):
+    """The files of a split model that are not on disk (empty for a single file)."""
+    return [p for p in shard_paths(path) if not os.path.exists(p)]
+
+
 def read_gguf(path):
     """Read a local GGUF file's header (metadata + tensor table). For a split model,
     the tensors of every part are included (the first part may hold none)."""
     model = None
+    missing = missing_parts(path)
+    if missing:
+        raise MissingPartError(path, missing)
     for p in shard_paths(path):
-        if not os.path.exists(p):
-            raise FileNotFoundError(f"missing part of split model: {p}")
         with open(p, "rb") as fh:
             m = read_gguf_stream(fh, os.path.getsize(p), p)
         if model is None:
