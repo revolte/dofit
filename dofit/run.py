@@ -23,7 +23,7 @@ import urllib.error
 from . import engines, hardware, hf, planner
 from .bench import _get, find_server
 from .cli import gb, machine_warnings, resolve
-from .gguf_reader import read_gguf
+from .gguf_reader import read_gguf, shard_paths
 
 MiB = 1024 ** 2
 LOG_DIR = os.path.normpath(os.path.expanduser("~/.cache/dofit"))
@@ -98,26 +98,122 @@ def describe(p, plan):
         print(f"  note   : {n}")
 
 
-def launch(cmd, log_path, port, host, timeout=900, env=None):
-    """Start llama-server; return (proc, None) once healthy or (proc, log tail)."""
+def _read_bytes_linux(pid):
+    """Model bytes the process has read so far: file pages it mapped in (mmap, the
+    default) or bytes it read() (--no-mmap)."""
+    rss = rchar = 0
+    with open(f"/proc/{pid}/status") as f:
+        for line in f:
+            if line.startswith("RssFile:"):
+                rss = int(line.split()[1]) * 1024
+    try:
+        with open(f"/proc/{pid}/io") as f:
+            for line in f:
+                if line.startswith("rchar:"):
+                    rchar = int(line.split()[1])
+    except OSError:
+        pass
+    return max(rss, rchar)
+
+
+def _read_bytes_windows(pid):
+    import ctypes
+    from ctypes import wintypes
+
+    class Mem(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (n, ctypes.c_size_t) for n in (
+                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
+                "PagefileUsage", "PeakPagefileUsage")]
+
+    class Io(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_ulonglong) for n in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    h = k32.OpenProcess(0x1000 | 0x0010, False, pid)   # QUERY_LIMITED_INFORMATION | VM_READ
+    if not h:
+        raise OSError("OpenProcess failed")
+    try:
+        mem, io = Mem(), Io()
+        mem.cb = ctypes.sizeof(Mem)
+        ws = mem.WorkingSetSize if k32.K32GetProcessMemoryInfo(h, ctypes.byref(mem), mem.cb) else 0
+        rd = io.ReadTransferCount if k32.GetProcessIoCounters(h, ctypes.byref(io)) else 0
+        return max(ws, rd)
+    finally:
+        k32.CloseHandle(h)
+
+
+def read_bytes(pid):
+    """How much of the model a loading llama-server has read, or None if unknown here.
+    llama-server prints nothing while it loads (minutes for a big model from a slow disk)."""
+    try:
+        if sys.platform.startswith("linux"):
+            return _read_bytes_linux(pid)
+        if os.name == "nt":
+            return _read_bytes_windows(pid)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def load_line(done, total, secs):
+    """The progress line `dofit run` prints while the model loads (the window reads it)."""
+    if done is None or total <= 0:
+        return f"  loading the model ... {secs:.0f} s"
+    pct = min(99, int(done * 100 / total))
+    return f"  loading the model: {pct}% ({done / 1e9:.1f} of {total / 1e9:.1f} GB), {secs:.0f} s"
+
+
+def launch(cmd, log_path, port, host, timeout=900, env=None, model_bytes=0, out=None):
+    """Start llama-server; return (proc, None) once healthy or (proc, log tail).
+    With `out`, a progress line is rewritten there while the model loads."""
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                             env=dict(os.environ, **(env or {})))
     t0 = time.time()
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    base, peak, shown = None, 0, ""
+
+    def progress(end=False):
+        nonlocal base, peak, shown
+        if out is None:
+            return
+        if not end:
+            got = read_bytes(proc.pid)
+            if got is not None:
+                base = got if base is None else min(base, got)   # the program itself
+                # never backwards: pages already copied to the GPU can be dropped again
+                got = peak = max(peak, got - base)
+            line = load_line(got, model_bytes, time.time() - t0)
+            if line != shown:
+                out.write("\r" + line + "   ")
+                out.flush()
+                shown = line
+        elif shown:
+            out.write("\n")
+            out.flush()
+
     while True:
         if proc.poll() is not None:
+            progress(end=True)
             log.close()
             with open(log_path, encoding="utf-8", errors="replace") as f:
                 return proc, f.read()[-3000:]
         try:
             if _get(f"http://{probe_host}:{port}/health")[0] == 200:
+                progress(end=True)
                 return proc, None
         except OSError:
             pass
         if time.time() - t0 > timeout:
+            progress(end=True)
             proc.terminate()
             return proc, f"timed out after {timeout // 60} minutes while loading"
+        progress()
         time.sleep(0.5)
 
 
@@ -159,6 +255,12 @@ def main(argv=None):
         except (ValueError, OSError) as e:
             sys.exit(f"cannot use {a.model}: {e}")
         path = f"{variant.repo}/{variant.files[0][0]}"
+        m = hf.SHARD_RE.search(variant.files[0][0])
+        if m and len(variant.files) < int(m.group(2)):
+            # e.g. Qwen4 GSQ builds: file 2 of 2 is an n-gram table kept elsewhere in the repo
+            sys.exit(f"cannot use {a.model}: the repo has {len(variant.files)} of the "
+                     f"{int(m.group(2))} files of this model. Its README says where the other "
+                     f"parts come from: https://huggingface.co/{variant.repo}")
     else:
         path = resolve(a.model)
     found = engines.find_engines(a.server)
@@ -210,7 +312,8 @@ def main(argv=None):
         return 0
 
     if variant:
-        have = hf._existing_copy(variant.repo, variant.files[0][0], variant.files[0][1])
+        # every part of a split model: a stopped download can leave part 1 complete
+        have = all(hf._existing_copy(variant.repo, f, size) for f, size in variant.files)
         if not have:
             print(f"Downloading {variant.name} ({variant.size / 1e9:.1f} GB) to {hf.MODELS} "
                   f"(Ctrl+C stops; running the same command again resumes) ...", flush=True)
@@ -224,13 +327,14 @@ def main(argv=None):
         print(f"  model file: {path}")
     os.makedirs(LOG_DIR, exist_ok=True)
     log_path = os.path.join(LOG_DIR, "llama-server.log")
+    model_bytes = sum(os.path.getsize(f) for f in shard_paths(path) if os.path.exists(f))
     attempt, bind_waits = 0, 0
     while True:
         cmd, env = command(plan)
         print(f"Starting {kind} llama-server (log: {log_path}) ...", flush=True)
         t0 = time.time()
-        proc, failure = launch(cmd, log_path, a.port, a.host,
-                               timeout=900, env=env)
+        proc, failure = launch(cmd, log_path, a.port, a.host, timeout=900, env=env,
+                               model_bytes=model_bytes, out=sys.stdout)
         if failure is None:
             break
         low = failure.lower()

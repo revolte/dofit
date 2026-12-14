@@ -16,6 +16,7 @@ Only the Python standard library (tkinter) is used, so it runs wherever Python r
 Windows, Linux and macOS. On Linux tkinter may be a separate package (python3-tk).
 """
 import os
+import re
 import queue
 import signal
 import subprocess
@@ -107,6 +108,32 @@ def dofit_command(*args):
     return [exe, "-u", "-m", "dofit", *args]
 
 
+DOWNLOAD_RE = re.compile(r"downloading ([\d.]+) / ([\d.]+) GB \((\d+)%\), (\d+) MB/s, (\S+) left")
+LOAD_RE = re.compile(r"loading the model(?:: (\d+)% \(([\d.]+) of ([\d.]+) GB\))?(?: \.\.\.)?,? (\d+) s")
+
+
+def progress_step(out):
+    """(title, percent or None, detail) from the latest progress line of `dofit run`."""
+    last = out.replace("\r", "\n").rstrip().rsplit("\n", 1)[-1]
+    m = DOWNLOAD_RE.search(last)
+    if m:
+        done, total, pct, rate, left = m.groups()
+        return (f"Downloading the model: {pct}%", int(pct),
+                f"{done} of {total} GB at {rate} MB/s, {left} left")
+    m = LOAD_RE.search(last)
+    if m:
+        pct, done, total, secs = m.groups()
+        if pct is None:
+            return ("Loading the model into memory ...", None, f"{secs} s so far")
+        if int(pct) >= 99:
+            return ("Getting the model ready ...", 99, f"{total} GB read, {secs} s so far")
+        return (f"Loading the model into memory: {pct}%", int(pct),
+                f"{done} of {total} GB read, {secs} s so far")
+    if "Starting " in last and "llama-server" in last:
+        return ("Loading the model into memory ...", None, "")
+    return None
+
+
 class Proc:
     """A dofit child process whose output is read on a thread and passed to the window."""
 
@@ -195,6 +222,8 @@ class App:
                                                 ("active", ACCENT_DARK)])
         style.configure("Hint.TLabel", foreground="#666")
         style.configure("Status.TLabel", font=("TkDefaultFont", 10, "bold"))
+        style.configure("Load.Horizontal.TProgressbar", background=ACCENT, troughcolor="#e3e5ea",
+                        thickness=14)
 
     def ui(self, fn, *a):
         self.q.put(lambda: fn(*a))
@@ -256,9 +285,14 @@ class App:
         sb.pack(side="right", fill="y")
         self.log.pack(side="left", fill="both", expand=True)
 
+        st = ttk.Frame(f)
+        st.grid(row=4, column=0, sticky="ew", pady=(2, 6))
         self.status_var = tk.StringVar(value="No model running")
-        ttk.Label(f, textvariable=self.status_var, style="Status.TLabel").grid(
-            row=4, column=0, sticky="w", pady=(2, 6))
+        ttk.Label(st, textvariable=self.status_var, style="Status.TLabel").pack(anchor="w")
+        # what a starting model is doing: downloading, loading into memory (shown only then)
+        self.progress = ttk.Progressbar(st, maximum=100, style="Load.Horizontal.TProgressbar")
+        self.progress_var = tk.StringVar()
+        self.progress_text = ttk.Label(st, textvariable=self.progress_var, style="Hint.TLabel")
 
         btns = ttk.Frame(f)
         btns.grid(row=3, column=0, sticky="ew", pady=(4, 0))
@@ -644,7 +678,7 @@ class App:
                            if self.source.get() == "local" and sel else model_label(spec))
         self.save_settings()
         self.log_line(f"> dofit run {spec} --port {port}")
-        self.status_var.set("Starting ... (see the log below)")
+        self.show_progress("Starting ...", None, "Checking what fits on this PC")
         self.stop_btn.configure(state="normal")
         self.update_target()
         self.server_gen += 1
@@ -661,7 +695,34 @@ class App:
         if self.ready_port is None and "Ready in" in self._out_tail:
             self.ready_port = port
             self.status_var.set(f"Running on port {port}")
+            self.show_progress(None)
             self.model_ready()
+        elif self.ready_port is None:
+            step = progress_step(self._out_tail)
+            if step:
+                self.show_progress(*step)
+
+    def show_progress(self, title, pct=None, detail=""):
+        """The bar under Start; pct None = busy without a known amount; title None hides it."""
+        if title is None:
+            self.progress.stop()
+            self.progress.pack_forget()
+            self.progress_text.pack_forget()
+            return
+        self.status_var.set(title)
+        self.progress_var.set(detail)
+        if not self.progress.winfo_ismapped():
+            self.progress.pack(fill="x", pady=(4, 2))
+            self.progress_text.pack(anchor="w")
+        if pct is None:
+            if str(self.progress.cget("mode")) != "indeterminate":
+                self.progress.configure(mode="indeterminate")
+                self.progress.start(15)
+        else:
+            if str(self.progress.cget("mode")) != "determinate":
+                self.progress.stop()
+                self.progress.configure(mode="determinate")
+            self.progress["value"] = pct
 
     def model_ready(self):
         """The model answers now: take the user to the chat in this window."""
@@ -677,6 +738,7 @@ class App:
         if gen != self.server_gen:
             return
         self.ready_port = None
+        self.show_progress(None)
         self.stop_btn.configure(state="disabled")
         self.status_var.set("No model running" if self.stopping or code == 0
                             else "Did not start: see the log")
