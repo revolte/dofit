@@ -2,6 +2,7 @@
 import ctypes
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -15,7 +16,7 @@ class GPU:
     name: str
     vram_total: int
     vram_free: int
-    backend: str  # cuda / metal / rocm
+    backend: str  # cuda / metal / amd
 
 
 @dataclass
@@ -107,6 +108,43 @@ def _nvidia_gpus():
     return gpus
 
 
+AMD_MIN_VRAM = 2 * GiB   # below this an AMD chip is a processor's built-in graphics
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _amd_gpus(drm="/sys/class/drm"):
+    """AMD graphics cards on Linux, read from the amdgpu driver (no tools needed). llama.cpp
+    uses them through its Vulkan or ROCm builds. Built-in graphics with only a small slice of
+    RAM set aside are left out: a model placed there gains nothing."""
+    try:
+        cards = sorted((d for d in os.listdir(drm) if re.fullmatch(r"card\d+", d)),
+                       key=lambda d: int(d[4:]))
+    except OSError:
+        return []
+    gpus = []
+    for card in cards:
+        dev = os.path.join(drm, card, "device")
+        if _read(os.path.join(dev, "vendor")).lower() != "0x1002":
+            continue
+        try:
+            total = int(_read(os.path.join(dev, "mem_info_vram_total")))
+            used = int(_read(os.path.join(dev, "mem_info_vram_used")) or 0)
+        except ValueError:
+            continue
+        if total < AMD_MIN_VRAM:
+            continue
+        name = _read(os.path.join(dev, "product_name")) or "AMD Radeon GPU"
+        gpus.append(GPU(name, total, max(0, total - used), "amd"))
+    return gpus
+
+
 def detect():
     system = platform.system()
     threads = physical_cores()
@@ -133,6 +171,9 @@ def detect():
         except ImportError:
             hw = Hardware(8 * GiB, 4 * GiB, 0, threads)
     hw.gpus = _nvidia_gpus()
+    if not hw.gpus and system == "Linux":
+        # Only without an NVIDIA card: a CUDA build of llama.cpp would not use the AMD one.
+        hw.gpus = _amd_gpus()
     return hw
 
 

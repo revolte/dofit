@@ -190,8 +190,10 @@ Measured against llama.cpp on one laptop (RTX 4050 6 GB, Core Ultra 7 155H,
 - Speed for newer hybrid architectures (recurrent and attention layers mixed)
   is estimated, not yet measured.
 - Very small models (under 1B) run faster than predicted.
-- NVIDIA GPUs are detected automatically (through `nvidia-smi`). For other GPUs,
-  pass `--vram` to `plan` and `recommend`.
+- NVIDIA GPUs are detected automatically (through `nvidia-smi`), and so are AMD
+  graphics cards on Linux (from the amdgpu driver; use llama.cpp's Vulkan or ROCm build
+  with them). AMD speeds are not measured yet: run `dofit probe`. For other GPUs, and AMD
+  on Windows, pass `--vram` to `plan` and `recommend`.
 
 ## Contributing measurements
 

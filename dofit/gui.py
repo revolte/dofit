@@ -491,7 +491,7 @@ class App:
             for g in hw.gpus or []:
                 text += f"\nGPU: {g.name}, {gb(g.vram_total)} ({gb(g.vram_free)} free)"
             if not hw.gpus:
-                text += "\nNo NVIDIA GPU found: models run on the CPU."
+                text += "\nNo graphics card found (NVIDIA, or AMD on Linux): models run on the CPU."
         except Exception as e:                       # never block the window on this
             text = f"Could not read the hardware: {e}"
         self.ui(self.hw_var.set, text)

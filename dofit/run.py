@@ -27,7 +27,7 @@ from .gguf_reader import read_gguf, shard_paths
 
 MiB = 1024 ** 2
 LOG_DIR = os.path.normpath(os.path.expanduser("~/.cache/dofit"))
-OOM_MARKERS = ("out of memory", "cudaMalloc failed", "failed to allocate",
+OOM_MARKERS = ("out of memory", "cudaMalloc failed", "hipMalloc failed", "failed to allocate",
                "unable to allocate", "ErrorOutOfDeviceMemory", "failed to load model")
 BIND_MARKERS = ("couldn't bind", "address already in use", "failed to bind")
 
