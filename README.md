@@ -212,6 +212,9 @@ record. Sharing that file, together with your CPU, GPU and RAM, helps tune the m
 python3 -m unittest discover -s tests -t .     # 150+ tests, a few seconds, no network or GPU needed
 ```
 
+GitHub runs them on Linux, macOS and Windows, with Python 3.9 to 3.13, on every push
+(`.github/workflows/tests.yml`).
+
 The tests replay the real measurements (`tests/data/measured.json`) through the
 planner using stored model profiles, so they run anywhere without model files.
 `tests/make_fixtures.py` regenerates that data from `results/*.jsonl` and local
