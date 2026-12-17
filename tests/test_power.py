@@ -39,5 +39,21 @@ class PowerState(unittest.TestCase):
                 {"gpu_power_w": hardware.gpu_power().get("limit_w")}))
 
 
+class NvidiaMemory(unittest.TestCase):
+    def gpus(self, stdout):
+        with mock.patch("shutil.which", return_value="nvidia-smi"), \
+                mock.patch("subprocess.run", return_value=mock.Mock(stdout=stdout)):
+            return hardware._nvidia_gpus()
+
+    def test_reads_gpu_memory(self):
+        g, = self.gpus("NVIDIA GeForce RTX 4050 Laptop GPU, 6141, 5800\n")
+        self.assertEqual((g.name, g.vram_total, g.vram_free),
+                         ("NVIDIA GeForce RTX 4050 Laptop GPU", 6141 * 1024 ** 2, 5800 * 1024 ** 2))
+
+    def test_gpu_without_its_own_memory_is_skipped(self):
+        # GPUs that share system RAM answer [N/A]: this stopped `dofit hw` with a traceback
+        self.assertEqual(self.gpus("NVIDIA GB10, [N/A], [N/A]\n"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

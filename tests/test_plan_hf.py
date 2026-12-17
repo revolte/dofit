@@ -24,7 +24,8 @@ class PlanHf(unittest.TestCase):
         self.assertNotIn("llama-server -m", out.getvalue())
 
     def test_unknown_repo_is_a_plain_error(self):
-        err = urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
+        # a body to close: Python 3.9 cannot close an HTTPError without one
+        err = urllib.error.HTTPError("u", 401, "Unauthorized", {}, io.BytesIO())
         self.addCleanup(err.close)
         with mock.patch.object(hf, "list_variants", side_effect=err):
             with self.assertRaisesRegex(ValueError, "no model nobody/none on Hugging Face"):

@@ -76,9 +76,12 @@ def _gpu_used_by(pid):
     except (OSError, subprocess.SubprocessError):
         return None
     for line in out.strip().splitlines():
-        p, mem = [x.strip() for x in line.split(",")]
-        if int(p) == pid:
-            return int(mem) * MiB
+        try:
+            p, mem = (int(x.strip()) for x in line.split(","))
+        except ValueError:          # "[N/A]" on GPUs that share system RAM
+            continue
+        if p == pid:
+            return mem * MiB
     return None
 
 

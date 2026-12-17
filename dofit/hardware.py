@@ -96,8 +96,14 @@ def _nvidia_gpus():
         return []
     gpus = []
     for line in out.strip().splitlines():
-        name, total, free = [x.strip() for x in line.split(",")]
-        gpus.append(GPU(name, int(total) * 1024 ** 2, int(free) * 1024 ** 2, "cuda"))
+        # Some GPUs report no memory of their own ("[N/A]", e.g. ones sharing system RAM):
+        # skip them rather than stop with a traceback; --vram plans for them.
+        try:
+            name, total, free = (x.strip() for x in line.rsplit(",", 2))
+            total, free = int(total), int(free)
+        except ValueError:
+            continue
+        gpus.append(GPU(name, total * 1024 ** 2, free * 1024 ** 2, "cuda"))
     return gpus
 
 

@@ -203,7 +203,7 @@ record. Sharing that file, together with your CPU, GPU and RAM, helps tune the m
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -t .     # 32 tests, ~3 s, no network or GPU needed
+python3 -m unittest discover -s tests -t .     # 150+ tests, a few seconds, no network or GPU needed
 ```
 
 The tests replay the real measurements (`tests/data/measured.json`) through the
