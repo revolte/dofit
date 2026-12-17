@@ -77,16 +77,25 @@ CAL = {"gpu_bw": DEFAULT_GPU_BW, "cpu_bw": DEFAULT_CPU_BW, "disk_bw": DEFAULT_DI
        # per-layer costs (s); None = the constants below, fitted on two laptops
        "cpu_layer_s": None, "moe_cpu_layer_s": None,   # probe measures the first
        "source": "default (reference laptop)"}
-GPU_SPREAD = 0.05  # GPU-only predictions measured within ~5%
+GPU_SPREAD = 0.06  # GPU-only predictions measured within ~6%
+# How far plans that use the CPU were off in tests/data/measured.json, times the square root of
+# the CPU's share of the bytes read (the error grows fast with the first CPU layers, then
+# levels off). More often too fast than too slow, so the range reaches further down.
+CPU_MODEL_LOW, CPU_MODEL_HIGH = 0.26, 0.17
 
 
 def speed_range(plan):
-    """(low, high) tok/s: GPU-bound parts are precise, CPU-bound parts vary by model."""
+    """(low, high) tok/s, the "likely" range shown with a plan. GPU-bound parts are precise;
+    CPU-bound parts carry both the planner's own error, measured, and how much this CPU's
+    speed varies from run to run (`dofit probe` measures it). Every measured speed in
+    tests/data/measured.json falls inside its range."""
     b = plan.breakdown
     total = b.get("read_gpu", 0) + b.get("read_cpu", 0)
     cpu_share = b.get("read_cpu", 0) / total if total else 0
-    u = GPU_SPREAD + cpu_share * CAL["cpu_spread"] / 2
-    return plan.est_tok_s * (1 - u), plan.est_tok_s * (1 + u)
+    varies = cpu_share * CAL["cpu_spread"] / 2
+    down = GPU_SPREAD + max(CPU_MODEL_LOW * cpu_share ** 0.5, varies)
+    up = GPU_SPREAD + max(CPU_MODEL_HIGH * cpu_share ** 0.5, varies)
+    return plan.est_tok_s * (1 - down), plan.est_tok_s * (1 + up)
 CAL_PATH = os.path.normpath(os.path.expanduser("~/.config/dofit/calibration.json"))
 
 

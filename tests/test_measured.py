@@ -73,6 +73,21 @@ class SpeedMatchesMeasurement(unittest.TestCase):
     def test_long_chat(self):
         self.check("long_gen_tok_s", "long_depth")
 
+    def test_likely_range_holds_every_measurement(self):
+        """The "likely X-Y tok/s" shown with a plan must contain what was measured."""
+        for case in MEASURED["speed"]:
+            hw = test_machine(case["ram_available"], case["vram_free"])
+            for measured_key, depth_key in (("gen_tok_s", "gen_depth"),
+                                            ("long_gen_tok_s", "long_depth")):
+                if measured_key not in case:
+                    continue
+                with Calibration(case["calibration"]):
+                    lo, hi = planner.speed_range(_plan(case, hw, depth=case[depth_key]))
+                with self.subTest(model=case["model"], ngl=case["ngl"],
+                                  n_cpu_moe=case["n_cpu_moe"], at=measured_key):
+                    self.assertTrue(lo <= case[measured_key] <= hi,
+                                    f"{case[measured_key]} not in {lo:.1f}-{hi:.1f}")
+
 
 if __name__ == "__main__":
     unittest.main()

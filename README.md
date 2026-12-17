@@ -177,8 +177,11 @@ Measured against llama.cpp on one laptop (RTX 4050 6 GB, Core Ultra 7 155H,
 |---|---|
 | Memory (11 configurations: 4B-30B, dense, sliding-window, MoE, contexts up to 128k) | within 1% for weights and KV cache; compute buffers within ~30 MiB |
 | Speed, model fully on the GPU (with `dofit probe`) | within ±6% |
-| Speed, mixture-of-experts with experts in RAM | within ~5% |
-| Speed, model split between GPU and CPU | 11-35% optimistic |
+| Speed, mixture-of-experts with experts in RAM | -14% to +7% at the start of a chat; up to 28% optimistic about 2,000 tokens in |
+| Speed, model split between GPU and CPU | -12% to +19% at the start of a chat; -9% to +27% about 2,000 tokens in |
+
+A + means the estimate was faster than the measurement. The "likely" range printed with each
+plan is as wide as these errors, so every measured speed falls inside it (the tests check this).
 
 **Known limits:**
 - Speeds have been measured on **one machine so far**. The memory model doesn't
