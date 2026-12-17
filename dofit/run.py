@@ -276,7 +276,10 @@ def main(argv=None):
     planner.load_calibration(hardware.machine_id(hw), hw)
     threads = a.threads or hw.cpu_threads
     if variant:
-        p, _ = hf.fetch_profile(variant)  # exact plan from the remote header
+        try:
+            p, _ = hf.fetch_profile(variant)  # exact plan from the remote header
+        except (ValueError, OSError) as e:
+            sys.exit(f"cannot use {a.model}: {e}")
     else:
         p = planner.profile(read_gguf(path))
     kind, server = found[0]

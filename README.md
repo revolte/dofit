@@ -85,6 +85,12 @@ Example `recommend` output (shortened) on a laptop with a 6 GB RTX 4050 and 15 G
 Too big for this machine (5): ornith-ai/Ornith-1.5-397B-GGUF (smallest 244 GB), ...
 ```
 
+**Gated and private models** (the official Llama and Gemma files, for example) need your
+Hugging Face account: accept the model's license on its page, then log in once with
+`hf auth login` (from `pip install huggingface_hub`), or set `HF_TOKEN` to a token from
+[your settings](https://huggingface.co/settings/tokens). Dofit sends the token only to
+Hugging Face.
+
 `35B/4A` means a *mixture-of-experts* model: 35 billion parameters in total, but
 only about 4 billion are used for each token. These models are the best fit for
 small machines: dofit keeps the always-used parts on the GPU and the rarely-used

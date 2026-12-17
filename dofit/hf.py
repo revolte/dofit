@@ -2,6 +2,9 @@
 
 Only the first few MB of each file (metadata + tensor table) are fetched with HTTP
 range requests; parsed profiles are cached in ~/.cache/dofit/hf.
+
+Gated models (Llama, Gemma, ...) and private ones work with the user's Hugging Face token:
+HF_TOKEN, or the one `hf auth login` (huggingface-cli login) saved.
 """
 import dataclasses
 import io
@@ -29,17 +32,81 @@ QUANT_RE = re.compile(
 SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
 
+def hf_token():
+    """The user's Hugging Face token, or "": HF_TOKEN, else the file that `hf auth login`
+    (huggingface-cli login) writes."""
+    for var in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+        if os.environ.get(var, "").strip():
+            return os.environ[var].strip()
+    path = os.environ.get("HF_TOKEN_PATH") or os.path.join(
+        os.environ.get("HF_HOME") or os.path.expanduser(os.path.join("~", ".cache", "huggingface")),
+        "token")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def _headers(**more):
+    h = dict(UA, **more)
+    tok = hf_token()
+    if tok:
+        h["Authorization"] = f"Bearer {tok}"
+    return h
+
+
+class _KeepTokenHome(urllib.request.HTTPRedirectHandler):
+    """Hugging Face sends file downloads on to its storage hosts with a signed address.
+    The token goes only to the host it was meant for, never along a redirect to another."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and (urllib.parse.urlsplit(newurl).netloc
+                                != urllib.parse.urlsplit(req.full_url).netloc):
+            new.remove_header("Authorization")
+        return new
+
+
+_OPENER = urllib.request.build_opener(_KeepTokenHome)
+
+
+def _open(req, timeout):
+    if req.has_header("Authorization"):
+        return _OPENER.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+class AccessError(OSError):
+    """Hugging Face refused the files: a gated or private model, and no token or no access."""
+
+
+def access_error(e, repo):
+    """A plain message for Hugging Face's 401/403 on `repo`'s files, or None for other errors."""
+    if e.code not in (401, 403):
+        return None
+    page = f"{HF}/{repo}"
+    if not hf_token():
+        return AccessError(
+            f"{repo} needs a Hugging Face account: it is gated (accept its license at {page}) or "
+            f"private. Then log in once with `hf auth login`, or set HF_TOKEN to a token from "
+            f"{HF}/settings/tokens")
+    return AccessError(
+        f"your Hugging Face token has no access to {repo}: accept the model's license at {page} "
+        f"(approval can take a while), and check that the token can read gated repos")
+
+
 def _get_json(path, params=None):
     url = f"{HF}{path}" + (f"?{urllib.parse.urlencode(params, doseq=True)}" if params else "")
-    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
+    with _open(urllib.request.Request(url, headers=_headers()), timeout=30) as r:
         return json.load(r)
 
 
 class RangeFile(io.RawIOBase):
     """Seekable read-only view of a remote file, fetched lazily in blocks."""
 
-    def __init__(self, url, size):
-        self.url, self.size, self.pos = url, size, 0
+    def __init__(self, url, size, repo=""):
+        self.url, self.size, self.pos, self.repo = url, size, 0, repo
         self.blocks = {}
         self.fetched = 0
 
@@ -47,11 +114,14 @@ class RangeFile(io.RawIOBase):
         if i not in self.blocks:
             start = i * BLOCK
             end = min(self.size, start + BLOCK) - 1
-            req = urllib.request.Request(self.url, headers={**UA, "Range": f"bytes={start}-{end}"})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                if r.status != 206:
-                    raise OSError(f"server ignored range request ({r.status}) for {self.url}")
-                self.blocks[i] = r.read()
+            req = urllib.request.Request(self.url, headers=_headers(Range=f"bytes={start}-{end}"))
+            try:
+                with _open(req, timeout=60) as r:
+                    if r.status != 206:
+                        raise OSError(f"server ignored range request ({r.status}) for {self.url}")
+                    self.blocks[i] = r.read()
+            except urllib.error.HTTPError as e:
+                raise access_error(e, self.repo) or e from None
             self.fetched += len(self.blocks[i])
         return self.blocks[i]
 
@@ -163,7 +233,7 @@ def fetch_profile(variant):
             return planner.ModelProfile(**d), 0
     fetched, model = 0, None
     for path, size in variant.files:
-        rf = RangeFile(_url(variant.repo, path), size)
+        rf = RangeFile(_url(variant.repo, path), size, variant.repo)
         m = read_gguf_stream(rf, size, f"{variant.repo}/{path}")
         fetched += rf.fetched
         if model is None:
@@ -241,8 +311,9 @@ def find_variant(spec):
         variants = list_variants(repo)
     except urllib.error.HTTPError as e:
         if e.code in (401, 403, 404):    # Hugging Face answers 401 for a repo that does not exist
-            raise ValueError(f"no model {repo} on Hugging Face (check the name; private "
-                             f"or gated models are not supported)") from None
+            raise ValueError(f"no model {repo} on Hugging Face (check the name"
+                             + ("" if hf_token() else "; for a private model, log in with "
+                                "`hf auth login` or set HF_TOKEN") + ")") from None
         raise
     if not variants:
         raise ValueError(f"no GGUF model files in {repo}")
@@ -299,9 +370,7 @@ def download(variant, out=None, chunk=1 << 20):
     total = variant.size
     done = 0
     first = None
-    headers = dict(UA)
-    if os.environ.get("HF_TOKEN"):
-        headers["Authorization"] = f"Bearer {os.environ['HF_TOKEN']}"
+    headers = _headers()
     t0, last = time.time(), 0.0
     fetched = 0                      # bytes fetched by this run: the speed shown
     for path, size in variant.files:
@@ -323,7 +392,7 @@ def download(variant, out=None, chunk=1 << 20):
                 req = urllib.request.Request(
                     _url(variant.repo, path),
                     headers={**headers, "Range": f"bytes={pos}-"} if pos else headers)
-                with urllib.request.urlopen(req, timeout=60) as r:
+                with _open(req, timeout=60) as r:
                     if pos and r.status != 206:
                         pos = 0              # server sent the whole file: start over
                     with open(part, "ab" if pos else "wb") as f:
@@ -357,8 +426,8 @@ def download(variant, out=None, chunk=1 << 20):
                                 out.flush()
                 err = None
             except urllib.error.HTTPError as e:
-                if e.code < 500 and e.code != 429:
-                    raise                    # 401/403/404: retrying will not help
+                if e.code < 500 and e.code != 429:   # 401/403/404: retrying will not help
+                    raise access_error(e, variant.repo) or e from None
                 err = f"server error {e.code}"
             except OSError as e:             # dropped connection, timeout, network down
                 err = str(e) or type(e).__name__
