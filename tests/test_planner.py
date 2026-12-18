@@ -40,6 +40,13 @@ class Plans(unittest.TestCase):
         self.assertLess(plan.n_cpu_moe, p.n_layers)
         self.assertGreater(plan.est_tok_s, 10)
 
+    def test_more_experts_read_more_from_disk(self):
+        p = load_profile("qwen3-30b-a3b")
+        self.assertAlmostEqual(planner.moe_miss_slope(p), 0.09)                # 128 experts
+        for n, slope in ((8, 0.09), (256, 0.222), (384, 0.222)):
+            p.n_expert = n
+            self.assertAlmostEqual(planner.moe_miss_slope(p), slope, places=3)
+
     def test_too_big_streams_from_disk(self):
         p = load_profile("qwen3-8b")
         plan, _ = planner.make_plan(p, hardware.manual(4))

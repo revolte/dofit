@@ -51,7 +51,7 @@ class Disk(unittest.TestCase):
                                  NS(breakdown={"disk_bytes": disk} if disk else {}, est_tok_s=speed))
 
     def test_line(self):
-        self.assertEqual(self.line(True), "about 26 of 57 GB stays on disk; up to 7 tok/s once "
+        self.assertEqual(self.line(True), "about 26 of 57 GB stays on disk; about 7 tok/s once "
                                           "warmed up, the first answers are slower")
         self.assertIn("read again for every token: very slow, about 0.08 tok/s",
                       self.line(False, speed=0.08))

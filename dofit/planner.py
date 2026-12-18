@@ -178,10 +178,12 @@ MOE_WORKING_SET = 0.5             # share of CPU expert bytes actually touched (
 # When the experts do not fit in RAM, routing over many tokens touches nearly all of
 # them (8 of 256 per token: ~96% touched after 100 tokens), but unevenly: hot experts
 # stay cached and only the long tail comes from disk. Share of expert reads that miss
-# the page cache = this x overflow (the part of the CPU-side weights that does not fit
-# in free RAM). Measured: Ornith-1.5-122B on a P16v, overflow 0.42 -> 3.4-5.2%;
-# Qwen3-30B-A3B on the reference laptop, 0.63 -> ~3.3%, 0.71 -> ~6.8%.
-MOE_MISS_SLOPE = 0.08
+# the page cache = slope x overflow (the part of the CPU-side weights that does not fit in
+# free RAM). Measured 2026-12-18 with a new topic for each answer, as in a chat (asking the same
+# again reads 2 to 5 times less; that is what 0.08 was fitted to): Qwen3-30B-A3B (128 experts)
+# overflow 0.25 -> 1.0-1.9%, 0.49 -> 5.8-8.0%; Ornith-122B (256 experts) 0.48 -> 8-11%. More
+# experts = a longer tail of rare ones. See results/disk-speed-recheck-2026-12-18.md.
+MOE_MISS_SLOPE = 0.09              # at 128 experts
 
 # arch -> (pattern, dense_first) as in llama.cpp's load_swa_pattern() calls.
 # Only applied when the model has attention.sliding_window set.
@@ -428,6 +430,13 @@ def kv_cells(p, layer, n_ctx):
     return n_ctx
 
 
+def moe_miss_slope(p):
+    """0.09 at 128 experts, 0.22 at 256: the two counts measured, and not beyond them. Estimate
+    against new topics: Ornith +8%, Qwen3-30B -2% (overflow 0.25), +30% (0.49), and -1% on the
+    reference laptop (0.63)."""
+    return MOE_MISS_SLOPE * min(2.0, max(1.0, p.n_expert / 128)) ** 1.3
+
+
 def kv_bytes(p, n_ctx, kv_type, layers):
     scale = KV_BYTES[kv_type] / 2.0
     return int(sum(p.kv_bytes_per_token[i] * kv_cells(p, i, n_ctx) for i in layers) * scale)
@@ -566,7 +575,7 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
             # Experts beyond free RAM: share of expert reads that miss the page cache
             # (skewed routing keeps hot experts cached), paid as random disk reads.
             over = (ram_total - ram_free) / max(1, ram_total)
-            miss = MOE_MISS_SLOPE * over
+            miss = moe_miss_slope(p) * over
             t += c_read * (1 - miss) / cpu_bw + c_read * miss / disk_rand_bw()
             streaming = streaming or miss > 0.01
         elif streaming:
@@ -595,7 +604,7 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
         strategy = f"partial GPU offload ({ngl}/{slots} slots on GPU)"
     b["ram_working_set"] = int(ram_need)
     if p.is_moe and ram_total > ram_free:
-        b["moe_miss"] = MOE_MISS_SLOPE * (ram_total - ram_free) / max(1, ram_total)
+        b["moe_miss"] = moe_miss_slope(p) * (ram_total - ram_free) / max(1, ram_total)
     b["read_gpu"], b["read_cpu"] = int(g_read), int(c_read)
     b["cpu_extra"] = int(c_extra)
     return Plan(strategy, n_ctx, kv_type, ngl, k, gpu_total, ram_total,
@@ -655,7 +664,7 @@ def make_plan(p, hw, n_ctx=None, kv_type=None, vram_reserve=None, **bw):
         best.notes.append(
             "the first answers after start and long prompts are slow: reading a prompt touches "
             "nearly every expert, so much of the model is read from disk (measured: 122B model, "
-            "2x RAM: 4-13 tok/s prompt reading, 3.5 tok/s at first, 6-7 tok/s once warm)")
+            "2x RAM: 4-13 tok/s prompt reading, 4 tok/s at first, 5 tok/s once warm)")
     elif best.disk_streaming:
         best.notes.append("weights exceed free RAM: part streams from disk via mmap "
                           "(slow). A smaller quant (e.g. Q3_K / IQ2) would fit.")
@@ -675,8 +684,7 @@ def disk_line(p, plan):
     d = 0 if p.total_bytes >= 10e9 else 1
     size = f"about {on_disk / 1e9:.{d}f} of {p.total_bytes / 1e9:.{d}f} GB stays on disk"
     if p.is_moe:
-        # measured 10-25% under the estimate once warm, about half of it at first
-        return f"{size}; up to {speed} tok/s once warmed up, the first answers are slower"
+        return f"{size}; about {speed} tok/s once warmed up, the first answers are slower"
     return f"{size} and is read again for every token: very slow, about {speed} tok/s"
 
 

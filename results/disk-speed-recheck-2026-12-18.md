@@ -16,3 +16,18 @@
   The December 2 figures (6.3-7.2, 54-82 MB/token) match the repeated case.
 - MOE_MISS_SLOPE 0.08 gives 61 MB/token; 0.2 gives 151 MB/token and 5.6 tok/s, 0.24 5.1 tok/s.
   The disk speed (1.59 GB/s random) is not the error.
+
+# Why one slope did not fit: Qwen3-30B-A3B Q4_K_M in a memory limit (same day)
+
+--n-cpu-moe 37, 13.6 GB on the CPU side, 256 tokens per answer, new topics vs the same question again:
+
+| limit | cached | overflow | new topics tok/s, MB/token | repeated |
+|---|---|---|---|---|
+| 10 GB | 10.2 GB | 0.25 | 18.9-21.3, 8-16 | 23.5-24.3, 1-2 |
+| 7 GB | 7.0 GB | 0.49 | 11.4-13.1, 48-67 | 18.8-19.1, 11-13 |
+
+- The old 0.08 came from best-of-several runs, one of them repeated.
+- Misses per overflow: ~0.09 fits 128 experts (and the reference laptop's new-topic runs: 13.3
+  estimated, 13.5 measured), ~0.22 fits 256 (Ornith). planner.moe_miss_slope does that; other
+  expert counts are not measured.
+- Ornith estimate now ~5.4 tok/s (was 8.1); measured 4.8-5.5 on new topics.
