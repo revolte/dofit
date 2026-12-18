@@ -33,7 +33,9 @@ The APK is for 64-bit ARM phones (arm64-v8a, nearly every phone since 2017) with
   background apps to make room, so free RAM right now understates what a foreground app gets.
 - Memory needed = model file + conversation memory (KV cache, from the model's header) for
   4096 tokens (2048 or 1024 if that doesn't fit) + about 300 MB of working buffers.
-- Threads = the fast cores only: small cores (Cortex-A53/A55/A510/A520) hold every step back.
+- Threads = the fast cores only, at most 6: small cores (Cortex-A53/A55/A510/A520) hold every
+  step back. If the phone keeps the app on fewer cores (some Xiaomi phones), the app lifts that
+  limit for the engine, or uses one thread per core it may use.
 - Speed ≈ memory bandwidth / bytes read per token. Before your first chat the bandwidth is a
   guess from the chip's generation and clock; after it, the measured value.
 

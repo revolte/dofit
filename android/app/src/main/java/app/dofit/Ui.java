@@ -100,8 +100,10 @@ final class Ui {
         b.setPadding(dp(c, 14), 0, dp(c, 14), 0);
         b.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(c, 40));
-        lp.setMargins(0, dp(c, 8), dp(c, 8), 0);
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        // the same margin above and below: rows center their views, and a margin on one side
+        // only pushed the button past the row's edge, cutting it off
+        lp.setMargins(0, dp(c, 4), dp(c, 8), dp(c, 4));
         b.setLayoutParams(lp);
         return b;
     }

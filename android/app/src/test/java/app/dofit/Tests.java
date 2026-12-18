@@ -39,6 +39,7 @@ public class Tests {
         gguf(tiny);
         phone();
         planner();
+        cpuLimit();
         hub();
         download(tiny);
         visible();
@@ -154,6 +155,31 @@ public class Tests {
             sane &= x.size > 300e6 && x.size < 3e9 && x.kvPerToken > 0 && x.file.endsWith(".gguf");
         }
         check(sane, "suggested models look complete");
+    }
+
+    /** A phone whose worker threads may use `now` cores, and `lifted` through taskset (0: refused). */
+    static CpuLimit limit(int want, final String now, final String lifted) {
+        return CpuLimit.find(want, 8, new CpuLimit.Runner() {
+            public String run(List<String> c) {
+                String list = c.get(0).endsWith("taskset") ? lifted : now;
+                return list == null ? "" : "Name:\tcat\nCpus_allowed:\tff\nCpus_allowed_list:\t" + list + "\n";
+            }
+        });
+    }
+
+    static void cpuLimit() {
+        check(CpuLimit.allowed("Cpus_allowed_list:\t0-3,6\n") == 5 && CpuLimit.allowed("x") == 0, "allowed cores read");
+        CpuLimit c = limit(6, "0-7", null);
+        check(c.prefix.isEmpty() && c.threads == 6, "no limit: nothing changes");
+        c = limit(6, "4-6", "0-7");
+        check(c.prefix.equals(Arrays.asList("/system/bin/taskset", "ff")) && c.threads == 6, "3-core limit lifted");
+        c = limit(6, "4-6", null);
+        check(c.prefix.isEmpty() && c.threads == 3, "limit stays: one thread per allowed core");
+        c = limit(6, null, null);
+        check(c.prefix.isEmpty() && c.threads == 6, "unknown limit: nothing changes");
+        PhoneSpec p = new PhoneSpec();
+        p.bigCores = 8;
+        check(p.threads() == 6, "at most 6 threads");
     }
 
     static void hub() {

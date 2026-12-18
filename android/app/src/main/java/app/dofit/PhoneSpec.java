@@ -80,10 +80,14 @@ final class PhoneSpec {
         return Math.max((long) (1.5 * GiB), (long) (ramTotal * ANDROID_RESERVE_SHARE));
     }
 
+    // More threads gain nothing (memory is the limit) and leave no core for Android: on an 8-core
+    // Dimensity 9400 chip Qwen3 4B ran at 9.6 tok/s with 8 threads, 12.0 with 6, 11.5 with 4.
+    static final int MAX_THREADS = 6;
+
     /** llama.cpp threads: the big cores (little ones would slow every step down). */
     int threads() {
         int t = bigCores > 0 ? bigCores : Runtime.getRuntime().availableProcessors();
-        return Math.max(1, Math.min(t, 8));
+        return Math.max(1, Math.min(t, MAX_THREADS));
     }
 
     /** Which engine build this CPU can run, fastest first. */

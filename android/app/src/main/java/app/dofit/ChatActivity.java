@@ -108,14 +108,16 @@ public class ChatActivity extends Activity implements Engine.Listener {
             showError("The model engine is missing from the app's files (" + exe + "). Reinstall the APK.");
             return;
         }
-        List<String> cmd = new ArrayList<String>();
+        CpuLimit cpu = CpuLimit.find(store.phone.threads(), store.phone.bigCores + store.phone.littleCores,
+                CpuLimit.PROGRAM);
+        List<String> cmd = new ArrayList<String>(cpu.prefix);
         cmd.add(exe);
         cmd.add("-m");
         cmd.add(store.fileFor(model).getPath());
         cmd.add("-c");
         cmd.add(String.valueOf(plan.ctx));
         cmd.add("-t");
-        cmd.add(String.valueOf(store.phone.threads()));
+        cmd.add(String.valueOf(cpu.threads));
         setBusy(true);
         status.setText("Loading " + model.title + "…");
         try {
