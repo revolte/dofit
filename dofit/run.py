@@ -2,6 +2,7 @@
 
   dofit run <model.gguf | ollama-name | hf:repo:QUANT> [--ctx N] [--port 8080] [--dry-run]
                           [--engine auto|ik|llama.cpp] [--mtp auto|on|off]
+                          [--helper <small model of the same family>]
                           [-- extra llama-server flags]
 
 The engine is llama.cpp; --engine ik uses ik_llama.cpp if installed (see engines.py
@@ -20,7 +21,7 @@ import sys
 import time
 import urllib.error
 
-from . import engines, hardware, hf, planner
+from . import engines, hardware, helper, hf, planner
 from .bench import _get, find_server
 from .cli import gb, machine_warnings, resolve
 from .gguf_reader import read_gguf, shard_paths
@@ -29,6 +30,7 @@ MiB = 1024 ** 2
 LOG_DIR = os.path.normpath(os.path.expanduser("~/.cache/dofit"))
 OOM_MARKERS = ("out of memory", "cudaMalloc failed", "hipMalloc failed", "failed to allocate",
                "unable to allocate", "ErrorOutOfDeviceMemory", "failed to load model")
+HELPER_OFF = "the helper model is not used"       # the window looks for this
 BIND_MARKERS = ("couldn't bind", "address already in use", "failed to bind")
 
 
@@ -219,6 +221,23 @@ def launch(cmd, log_path, port, host, timeout=900, env=None, model_bytes=0, out=
         time.sleep(0.5)
 
 
+def fetch(variant):
+    """Download a Hugging Face model unless it is on disk already; its path, or None after
+    Ctrl+C."""
+    # every part of a split model: a stopped download can leave part 1 complete
+    have = all(hf._existing_copy(variant.repo, f, size) for f, size in variant.files)
+    if not have:
+        print(f"Downloading {variant.name} ({variant.size / 1e9:.1f} GB) to {hf.MODELS} "
+              f"(Ctrl+C stops; running the same command again resumes) ...", flush=True)
+    try:
+        return hf.download(variant, out=sys.stdout)
+    except (OSError, urllib.error.URLError) as e:
+        sys.exit(f"download failed: {e}")
+    except KeyboardInterrupt:
+        print("\nDownload stopped; run the same command again to resume.")
+        return None
+
+
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -247,6 +266,9 @@ def main(argv=None):
                     help="auto: llama.cpp, falling back to ik_llama.cpp")
     ap.add_argument("--mtp", choices=["auto", "on", "off"], default="auto",
                     help="speculative decoding with the model's MTP heads (auto: when present)")
+    ap.add_argument("--helper", metavar="MODEL",
+                    help="a small model of the same family (path, Ollama name or hf:<repo>:<quant>) "
+                         "that guesses the next words for the big one: often much faster, most on code")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and command only")
     a = ap.parse_args(argv)
 
@@ -279,14 +301,31 @@ def main(argv=None):
     threads = a.threads or hw.cpu_threads
     if variant:
         try:
-            p, _ = hf.fetch_profile(variant)  # exact plan from the remote header
+            p, _ = hf.fetch_profile(variant, need_vocab=bool(a.helper))  # exact plan from the remote header
         except (ValueError, OSError) as e:
             sys.exit(f"cannot use {a.model}: {e}")
     else:
         p = planner.profile(read_gguf(path))
     kind, server = found[0]
     mtp = a.mtp == "on" or (a.mtp == "auto" and p.n_nextn > 0 and engines.supports_mtp(server))
-    plan = launch_plan(p, hw, a.ctx, a.kv, mtp, a.vram_reserve * MiB, parallel_slots(extra))
+    small, reserve = None, a.vram_reserve * MiB
+    if a.helper:
+        found = [e for e in found if a.dry_run or (e[0] == "llama.cpp" and helper.supported(e[1]))]
+        if not found:
+            sys.exit("--helper needs a newer llama.cpp (its llama-server must know "
+                     "--spec-type draft-simple). Update llama.cpp, or leave --helper out.")
+        kind, server = found[0]
+        try:
+            small = helper.load(a.helper, resolve)
+        except (ValueError, OSError) as e:
+            sys.exit(f"cannot use the helper {a.helper}: {e}")
+        why = helper.mismatch(p, small.profile)
+        if why:
+            sys.exit(f"cannot use {small.profile.name} as helper for {p.name}: {why}.")
+        mtp = False                            # one kind of guessing at a time
+        more, hw = helper.place(small, hw, min(a.ctx or 8192, p.n_ctx_train))
+        reserve += more
+    plan = launch_plan(p, hw, a.ctx, a.kv, mtp, reserve, parallel_slots(extra))
 
     print(f"dofit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     free = f"RAM {gb(hw.ram_available)} free"
@@ -295,6 +334,8 @@ def main(argv=None):
     print(f"  machine: {free}, {threads} threads | speed calibration: {planner.CAL['source']}")
     machine_warnings(hw, indent="  ")
     describe(p, plan)
+    if small:
+        helper.describe(small, p)
     print(f"  engine : {'ik_llama.cpp' if kind == 'ik' else 'llama.cpp'} ({server})"
           + ("  + MTP speculative decoding" if mtp else ""))
     if plan.disk_streaming and not p.is_moe:
@@ -305,34 +346,32 @@ def main(argv=None):
         args = pl.server_args(path, threads)
         more, env = engines.engine_args(kind, server, pl, mtp)
         more += engines.safety_args(server, extra)
+        if small:
+            more += helper.args(small, p, pl)
         cmd = [server] + args + ["--host", a.host, "--port", str(a.port)] + more
         return cmd + extra, env
 
     if variant:   # where the file is, or will be once downloaded
-        path = (hf._existing_copy(variant.repo, *variant.files[0])
-                or os.path.join(hf.MODELS, *variant.repo.split("/"), *variant.files[0][0].split("/")))
+        path = hf.local_path(variant)
     if a.dry_run:
         cmd, env = command(plan)
         print("  command:", " ".join([f"{k}={v}" for k, v in env.items()] + [shlex.join(cmd)]))
         return 0
 
     if variant:
-        # every part of a split model: a stopped download can leave part 1 complete
-        have = all(hf._existing_copy(variant.repo, f, size) for f, size in variant.files)
-        if not have:
-            print(f"Downloading {variant.name} ({variant.size / 1e9:.1f} GB) to {hf.MODELS} "
-                  f"(Ctrl+C stops; running the same command again resumes) ...", flush=True)
-        try:
-            path = hf.download(variant, out=sys.stdout)
-        except (OSError, urllib.error.URLError) as e:
-            sys.exit(f"download failed: {e}")
-        except KeyboardInterrupt:
-            print("\nDownload stopped; run the same command again to resume.")
+        path = fetch(variant)
+        if path is None:
             return 130
         print(f"  model file: {path}")
+    if small and small.variant:
+        small.path = fetch(small.variant)
+        if small.path is None:
+            return 130
+        print(f"  helper file: {small.path}")
     os.makedirs(LOG_DIR, exist_ok=True)
     log_path = os.path.join(LOG_DIR, "llama-server.log")
-    model_bytes = sum(os.path.getsize(f) for f in shard_paths(path) if os.path.exists(f))
+    model_bytes = sum(os.path.getsize(f) for m in [path] + ([small.path] if small else [])
+                      for f in shard_paths(m) if os.path.exists(f))
     attempt, bind_waits = 0, 0
     while True:
         cmd, env = command(plan)
@@ -373,6 +412,9 @@ def main(argv=None):
         print(f"  WARNING: --host {a.host} lets other devices on your network use this server, "
               f"and it has no password. Add one: dofit run MODEL --host {a.host} -- --api-key "
               f"SOME-SECRET (clients then send it as their API key).")
+    if small and helper.ignored(log_path):
+        print(f"  WARNING: {HELPER_OFF}: {small.profile.name} splits text into other tokens than "
+              f"{p.name}. Use a small model of the same family and version.")
     host = "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host
     if os.environ.get("DOFIT_GUI"):          # started by `dofit gui`: its chat is the way in
         print(f"Ready in {time.time() - t0:.0f} s: chat in the Dofit window "

@@ -221,13 +221,21 @@ def _cache_path(variant):
     return os.path.join(CACHE, safe + ".json")
 
 
-def fetch_profile(variant):
-    """Exact ModelProfile of a variant, read from its remote header(s). Cached."""
+def local_path(variant):
+    """Where the variant's (first) file is, or will be once downloaded."""
+    return (_existing_copy(variant.repo, *variant.files[0])
+            or os.path.join(MODELS, *variant.repo.split("/"), *variant.files[0][0].split("/")))
+
+
+def fetch_profile(variant, need_vocab=False):
+    """Exact ModelProfile of a variant, read from its remote header(s). Cached; with
+    `need_vocab`, a cached profile from before 0.1.15 (no vocab_id) is read again."""
     cp = _cache_path(variant)
     if os.path.exists(cp):
         with open(cp, encoding="utf-8") as f:
             d = json.load(f)
-        if d.get("_size") == variant.size and "cpu_extra_bytes" in d:   # else: older cache
+        if (d.get("_size") == variant.size and "cpu_extra_bytes" in d   # else: older cache
+                and (d.get("vocab_id") or not need_vocab)):
             d.pop("_size")
             d["name"] = planner.model_name(variant.files[0][0], d.get("name"))   # older caches
             return planner.ModelProfile(**d), 0

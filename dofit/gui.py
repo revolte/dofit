@@ -78,6 +78,31 @@ CHAT_HINT = ("To chat here: start a model on the left (Local AI), or choose a se
 INPUT_PLACEHOLDER = "Type your message here and press Enter"
 
 
+NO_HELPER = "none (or a small model of the same family)"
+HELPER_MAX = 3.5e9
+
+
+def helper_choices(models):
+    """The downloaded models [(label, path)] small enough to guess for a bigger one."""
+    out = []
+    for label, path in models:
+        try:
+            if os.path.getsize(path) <= HELPER_MAX and not missing_parts(path):
+                out.append((label, path))
+        except OSError:
+            pass
+    return out
+
+
+def helper_args(text, choices):
+    """`dofit run` options for what is in the Helper box: a listed model, or a typed path or
+    hf:<repo>:<quant>."""
+    text = text.strip()
+    if not text or text == NO_HELPER or text.lower() == "none":
+        return []
+    return ["--helper", dict(choices).get(text, text)]
+
+
 def downloaded_models():
     """(label, path) of GGUF models on this PC: Ollama, the Hugging Face and llama.cpp caches,
     dofit's own downloads and LM Studio. The same file found twice is listed once."""
@@ -193,6 +218,7 @@ class App:
         self.ready_port = None
         self.variants = []
         self.local_list = []
+        self.helper_list = []
         self.history = []                 # [{"role", "content"}]
         self.answering = False
         self.stop_answer = False
@@ -281,13 +307,13 @@ class App:
         self.hw_var = tk.StringVar(value="Looking at this computer ...")
         autowrap(ttk.Label(f, textvariable=self.hw_var, style="Hint.TLabel",
                            justify="left")).grid(row=0, column=0, sticky="ew")
-        # Rows: model choice, options, buttons, status, log. Only the model choice and the
+        # Rows: model choice, options, helper, buttons, status, log. Only the model choice and the
         # log have weight, so on a small screen they shrink and the buttons always show.
         f.columnconfigure(0, weight=1)
         f.rowconfigure(1, weight=3, minsize=150)
-        f.rowconfigure(5, weight=2, minsize=60)
+        f.rowconfigure(6, weight=2, minsize=60)
         lf = ttk.Frame(f)
-        lf.grid(row=5, column=0, sticky="nsew")
+        lf.grid(row=6, column=0, sticky="nsew")
         self.log = tk.Text(lf, height=6, wrap="word", font=("TkFixedFont", 9),
                            state="disabled", relief="flat", background="#1e1e2e",
                            foreground="#dde", insertbackground="#dde", padx=6, pady=4,
@@ -298,7 +324,7 @@ class App:
         self.log.pack(side="left", fill="both", expand=True)
 
         st = ttk.Frame(f)
-        st.grid(row=4, column=0, sticky="ew", pady=(2, 6))
+        st.grid(row=5, column=0, sticky="ew", pady=(2, 6))
         self.status_var = tk.StringVar(value="No model running")
         ttk.Label(st, textvariable=self.status_var, style="Status.TLabel").pack(anchor="w")
         # what a starting model is doing: downloading, loading into memory (shown only then)
@@ -311,7 +337,7 @@ class App:
                                             justify="left"))
 
         btns = ttk.Frame(f)
-        btns.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        btns.grid(row=4, column=0, sticky="ew", pady=(4, 0))
         self.plan_btn = ttk.Button(btns, text="Check fit", command=self.plan)
         self.plan_btn.pack(side="left")
         self.start_btn = ttk.Button(btns, text="Start", command=self.start, style="Accent.TButton")
@@ -329,6 +355,13 @@ class App:
         self.port_var = tk.StringVar(value=str(self.cfg.get("last", {}).get("port", 8080)))
         ttk.Spinbox(opts, from_=1024, to=65535, textvariable=self.port_var, width=7).pack(
             side="left", padx=4)
+
+        more = ttk.Frame(f)
+        more.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        ttk.Label(more, text="Helper model:").pack(side="left")
+        self.helper_var = tk.StringVar(value=NO_HELPER)
+        self.helper_box = ttk.Combobox(more, textvariable=self.helper_var, values=[NO_HELPER])
+        self.helper_box.pack(side="left", fill="x", expand=True, padx=(4, 0))
 
         box = ttk.LabelFrame(f, text="Where does the model come from?", padding=6)
         box.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
@@ -590,6 +623,8 @@ class App:
 
     def _show_local(self, found, err):
         self.local_list = found
+        self.helper_list = helper_choices(found)
+        self.helper_box.configure(values=[NO_HELPER] + [label for label, _ in self.helper_list])
         self.local_box.delete(0, "end")
         if err:
             self.local_box.insert("end", f"Error: {err}")
@@ -721,14 +756,15 @@ class App:
         self._out_tail = ""
         self.local_name = self.spec_name(spec)
         self.save_settings()
-        self.log_line(f"> dofit run {spec} --port {port}")
+        small = helper_args(self.helper_var.get(), self.helper_list)
+        self.log_line(" ".join([f"> dofit run {spec} --port {port}", *small]))
         self.show_disk("", "")
         self.show_progress("Starting ...", None, "Checking what fits on this PC")
         self.stop_btn.configure(state="normal")
         self.update_target()
         self.server_gen += 1
         gen = self.server_gen
-        self.server = Proc(["run", spec, "--port", port, *self._ctx_args()],
+        self.server = Proc(["run", spec, "--port", port, *self._ctx_args(), *small],
                            lambda t: self.ui(self._server_output, t, int(port), gen),
                            lambda code: self.ui(self._server_exit, code, gen))
 
@@ -739,12 +775,12 @@ class App:
         disk = disk_label(self._out_tail + text)
         if disk:
             self.show_disk(self.local_name, disk)
-        self._out_tail = (self._out_tail + text)[-400:]
+        self._out_tail = (self._out_tail + text)[-800:]
         if self.ready_port is None and "Ready in" in self._out_tail:
             self.ready_port = port
             self.status_var.set(f"Running on port {port}")
             self.show_progress(None)
-            self.model_ready()
+            self.model_ready("the helper model is not used" in self._out_tail)
         elif self.ready_port is None:
             step = progress_step(self._out_tail)
             if step:
@@ -780,13 +816,16 @@ class App:
                 self.progress.configure(mode="determinate")
             self.progress["value"] = pct
 
-    def model_ready(self):
+    def model_ready(self, helper_off=False):
         """The model answers now: take the user to the chat in this window."""
         self.nb.select(self.local_tab)
         self.update_target()
         if self._hint:
             self._clear_chat()
         self.chat_write(f"✓ {self.local_name} is ready on this PC.\n", "ready")
+        if helper_off:
+            self.chat_write("The helper model is not used: it does not match this model. Choose a "
+                            "small model of the same family and version.\n", "hint")
         self.chat_write("Type your message in the box below and press Enter.\n", "hint")
         self.input.focus_set()
 

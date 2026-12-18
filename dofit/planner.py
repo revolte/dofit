@@ -244,6 +244,7 @@ class ModelProfile:
     # per layer, without the experts: bytes to add for formats that are slow on the CPU
     # (nbytes * (cost - 1)); empty = none
     cpu_extra_bytes: list = field(default_factory=list)
+    vocab_id: str = ""          # tokenizer kind, e.g. "gpt2/qwen2" ("" = unknown)
 
     @property
     def n_slots(self):
@@ -396,6 +397,9 @@ def profile(model):
     return ModelProfile(
         name=model_name(model.path, model.metadata.get("general.name")),
         arch=model.arch, n_layers=n_layers, n_params_b=n_params / 1e9,
+        vocab_id="/".join(str(model.metadata[k]) for k in ("tokenizer.ggml.model",
+                                                           "tokenizer.ggml.pre")
+                          if k in model.metadata),
         quant=quant, n_ctx_train=int(model.get("context_length", 4096)),
         n_vocab=model.array_lengths.get("tokenizer.ggml.tokens",
                                         int(model.get("vocab_size", 32000))),
