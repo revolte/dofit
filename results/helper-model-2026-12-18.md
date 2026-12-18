@@ -54,3 +54,4 @@ tok/s (accepted/drafted):
 
 - p-min 0 is wrong for a partly offloaded big model: the CPU pays for each wrong guess. The 3B f16 test hid that.
 - The prose 2 text differed from plain at p-min 0.5 (rounding), so "identical" does not always hold for dense models.
+- dofit now picks 0.8 for a dense model partly on the GPU or on the CPU. Run again with it: 5.73 / 4.25 / 2.79 / 2.70, same guesses, GPU held to 25 W of 35 W that time.

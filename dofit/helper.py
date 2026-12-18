@@ -69,12 +69,16 @@ def min_sure(main, plan):
     - experts in RAM: a wrong guess costs a lot, as each guess uses other experts
       (Qwen3-30B-A3B: 28/28 -> 42.5/12.0 at 0, 44/23 at 0.8)
     - all on the GPU: 0.5 (3B f16: 28.2/27.9 -> 109/33.4 at 0, 107/37.6 at 0.5, 92/31 at 0.8)
-    - else the CPU or the disk is the slow part and a longer check is nearly free: always guess
-      (half the layers on the GPU: 10.1/10.1 -> 55.1/17.0 at 0, 54.7/15.7 at 0.5)
-      (from disk: 0.50/0.49 -> 3.04/1.18 at 0, 2.87/0.83 at 0.5)"""
+    - partly on the GPU, or on the CPU: 0.8. The CPU pays for every wrong guess of a big model
+      (Qwen2.5-Coder-32B Q4_K_M, 2.6 without: 5.0 and 3.4 code, 1.4 prose at 0; 6.0, 4.6 and
+      3.1 at 0.8; a small 3B f16 does best at 0, but still gains 4x on code at 0.8)
+    - dense and partly on disk: reading the disk dwarfs a longer check, so always guess
+      (3B f16 in a memory limit: 0.50/0.49 -> 3.04/1.18 at 0, 2.87/0.83 at 0.5)"""
     if main.is_moe:
         return 0.8
-    return 0.5 if plan.ngl >= main.n_slots else 0.0
+    if plan.disk_streaming:
+        return 0.0
+    return 0.5 if plan.ngl >= main.n_slots else 0.8
 
 
 def ignored(log_path):

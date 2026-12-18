@@ -46,7 +46,7 @@ class Place(unittest.TestCase):
         self.assertTrue(h.on_gpu)
         self.assertGreater(need, GB // 2)
         self.assertEqual(hw.ram_available, 20 * GB)
-        a = helper.args(h, prof(40 * GB), NS(ngl=2))
+        a = helper.args(h, prof(40 * GB), NS(ngl=2, disk_streaming=False))
         self.assertEqual(a[:4], ["-md", "/s.gguf", "-ngld", "5"])
         self.assertIn("draft-simple", a)
 
@@ -56,7 +56,7 @@ class Place(unittest.TestCase):
             need, hw = helper.place(h, self.hw(vram), 8192)
             self.assertEqual((h.on_gpu, need), (False, 0))
             self.assertLess(hw.ram_available, 19.6 * GB)
-            self.assertEqual(helper.args(h, prof(40 * GB), NS(ngl=2))[3], "0")
+            self.assertEqual(helper.args(h, prof(40 * GB), NS(ngl=2, disk_streaming=False))[3], "0")
 
     def test_big_helper_is_noted(self):
         for size, noted in ((GB, False), (4 * GB, True)):
@@ -70,9 +70,12 @@ class Settings(unittest.TestCase):
     def test_min_sure(self):
         dense, moe = prof(40 * GB), prof(40 * GB)
         moe.n_expert, moe.n_expert_used, moe.layer_expert_bytes = 128, 8, [GB] * 4
-        self.assertEqual(helper.min_sure(dense, NS(ngl=2)), 0.0)      # partly RAM or disk
-        self.assertEqual(helper.min_sure(dense, NS(ngl=5)), 0.5)      # all on the GPU
-        self.assertEqual(helper.min_sure(moe, NS(ngl=5)), 0.8)
+        for main, ngl, disk, want in ((dense, 2, True, 0.0), (dense, 2, False, 0.8),
+                                      (dense, 0, False, 0.8), (dense, 5, False, 0.5),
+                                      (moe, 5, False, 0.8), (moe, 5, True, 0.8)):
+            with self.subTest(moe=main.is_moe, ngl=ngl, disk=disk):
+                plan = NS(ngl=ngl, disk_streaming=disk)
+                self.assertEqual(helper.min_sure(main, plan), want)
 
     def test_ignored_by_llama_cpp(self):
         with tempfile.TemporaryDirectory() as d:
