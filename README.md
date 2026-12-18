@@ -51,6 +51,9 @@ on Windows), or build it yourself. Dofit finds it on your `PATH`, in `~/llama.cp
 (a release zip unpacked there), or you can set
 `DOFIT_LLAMA_SERVER=/path/to/llama-server`. Planning and recommending work without it.
 
+On an Android phone, use the Dofit app in [`android/`](android/README.md): it suggests the models
+that fit the phone, downloads one and chats with it on the phone through llama.cpp, with no Termux.
+
 On Windows, use PowerShell. `bench --cold` cannot drop a model from the file cache on
 macOS or Windows (it says so and measures a warm start).
 

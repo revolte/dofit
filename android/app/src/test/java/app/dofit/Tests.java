@@ -1,0 +1,285 @@
+package app.dofit;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Plain-JVM tests for the app's logic (no Android needed). Run by tools/test.sh.
+ *  Args: <tiny.gguf> <engine program> [emulator...] */
+public class Tests {
+    static int failures = 0;
+
+    static void check(boolean ok, String what) {
+        System.out.println((ok ? "ok   " : "FAIL ") + what);
+        if (!ok) {
+            failures++;
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        String tiny = args[0];
+        List<String> engineCmd = new ArrayList<String>(Arrays.asList(args).subList(1, args.length));
+
+        json();
+        gguf(tiny);
+        phone();
+        planner();
+        hub();
+        download(tiny);
+        visible();
+        engine(tiny, engineCmd);
+
+        System.out.println(failures == 0 ? "all tests passed" : failures + " test(s) failed");
+        System.exit(failures == 0 ? 0 : 1);
+    }
+
+    static void json() {
+        Object o = Json.parse("{\"a\": [1, 2.5, \"x\\n\\u00e9\"], \"b\": {\"c\": true, \"d\": null}}");
+        check(Json.num(Json.arr(Json.obj(o).get("a")).get(0), 0) == 1, "json numbers");
+        check("x\n\u00e9".equals(Json.arr(Json.obj(o).get("a")).get(2)), "json string escapes");
+        check(Boolean.TRUE.equals(Json.obj(Json.obj(o).get("b")).get("c")), "json nested object");
+    }
+
+    static void gguf(String tiny) throws IOException {
+        FileInputStream in = new FileInputStream(tiny);
+        Gguf g = Gguf.read(in);
+        in.close();
+        check(g.arch.equals("llama") && g.layers == 2 && g.embd == 64 && g.heads == 4, "gguf header fields");
+        // 2 layers x 4 KV heads x (16 + 16) x 2 bytes
+        check(g.kvBytesPerToken() == 512, "gguf KV bytes per token = " + g.kvBytesPerToken());
+        check(g.ctxTrain == 2048, "gguf context length");
+    }
+
+    static File fakePhone(String cpuinfo, long[] freqs, long memTotalKb, long memAvailKb) throws IOException {
+        File root = Files.createTempDirectory("phone").toFile();
+        new File(root, "proc").mkdirs();
+        write(new File(root, "proc/cpuinfo"), cpuinfo);
+        write(new File(root, "proc/meminfo"), "MemTotal: " + memTotalKb + " kB\nMemAvailable: " + memAvailKb + " kB\n");
+        for (int i = 0; i < freqs.length; i++) {
+            File d = new File(root, "sys/devices/system/cpu/cpu" + i + "/cpufreq");
+            d.mkdirs();
+            write(new File(d, "cpuinfo_max_freq"), freqs[i] + "\n");
+        }
+        return root;
+    }
+
+    static void write(File f, String s) throws IOException {
+        FileOutputStream o = new FileOutputStream(f);
+        o.write(s.getBytes("UTF-8"));
+        o.close();
+    }
+
+    /** /proc/cpuinfo of a Snapdragon 8 Gen 2 style chip: X3, 2 x A715, 2 x A710, 3 x A510. */
+    static String sd8g2() {
+        int[] parts = {0xd46, 0xd46, 0xd46, 0xd47, 0xd47, 0xd4d, 0xd4d, 0xd4e};
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < 8; i++) {
+            b.append("processor\t: ").append(i).append('\n')
+                    .append("Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp asimddp i8mm bf16")
+                    .append(i == 7 ? " sve2" : "").append('\n')
+                    .append("CPU implementer\t: 0x41\n")
+                    .append("CPU part\t: 0x").append(Integer.toHexString(parts[i])).append("\n\n");
+        }
+        return b.toString();
+    }
+
+    static void phone() throws IOException {
+        File r = fakePhone(sd8g2(), new long[] {2016000, 2016000, 2016000, 2803200, 2803200, 2803200, 2803200, 3187200},
+                12L * 1024 * 1024, 5L * 1024 * 1024);
+        PhoneSpec p = PhoneSpec.detect(r.getPath());
+        check(p.bigCores == 5 && p.littleCores == 3, "big/little cores from CPU parts: " + p.bigCores + "/" + p.littleCores);
+        check(p.threads() == 5, "threads = big cores");
+        check(p.i8mm() && p.dotprod() && p.fp16() && !p.has("sve2"), "features common to all cores");
+        check(p.engineVariants().get(0).equals("v86"), "newest engine build picked");
+        check(p.ramTotal == 12L << 30, "MemTotal read");
+        // 55% of 12 GiB = 6.6 GiB, minus max(1.5 GiB, 12%) = 1.5 GiB
+        long want = (long) (12L * PhoneSpec.GiB * 0.55) - (long) (12L * PhoneSpec.GiB * 0.12 > 1.5 * PhoneSpec.GiB
+                ? 12L * PhoneSpec.GiB * 0.12 : 1.5 * PhoneSpec.GiB);
+        check(p.modelBudget() == want, "model budget like dofit's phone planning");
+
+        // an older phone: A53 cores only, no dot product, no CPU parts -> clock decides
+        String old = "processor\t: 0\nFeatures\t: fp asimd\nprocessor\t: 1\nFeatures\t: fp asimd\nHardware\t: Qualcomm MSM8953\n";
+        File r2 = fakePhone(old, new long[] {2016000, 2016000}, 3L * 1024 * 1024, 1L * 1024 * 1024);
+        PhoneSpec q = PhoneSpec.detect(r2.getPath());
+        check(q.engineVariants().size() == 1 && q.engineVariants().get(0).equals("v8"), "basic engine for old CPUs");
+        check(q.bigCores == 2 && q.littleCores == 0, "equal clocks: all cores big");
+        check(q.chip.equals("Qualcomm MSM8953"), "chip from Hardware line");
+        check(PhoneSpec.chipName("SM8650", "QTI", "").equals("Snapdragon 8 Gen 3 (SM8650)"), "Snapdragon name");
+        check(PhoneSpec.chipName("Tensor G3", "Google", "").equals("Google Tensor G3"), "other chip names");
+    }
+
+    static PhoneSpec phoneWith(double ramGb, double freeGb, boolean modern) {
+        PhoneSpec p = new PhoneSpec();
+        p.ramTotal = (long) (ramGb * PhoneSpec.GiB);
+        p.ramFreeNow = (long) (freeGb * PhoneSpec.GiB);
+        p.bigCores = 6;
+        p.topFreqKHz = modern ? 3200000 : 2000000;
+        if (modern) {
+            p.features.addAll(Arrays.asList("asimddp", "asimdhp", "i8mm"));
+        }
+        return p;
+    }
+
+    static void planner() {
+        List<Hub.Model> s = Hub.suggested();
+        PhoneSpec eight = phoneWith(8, 3, true);
+        Planner.Plan small = Planner.plan(eight, s.get(3).size, s.get(3).kvPerToken, s.get(3).ctxTrain, 0);
+        check(small.fit == Planner.Fit.GOOD && small.ctx == 4096, "Qwen3 1.7B fits well on 8 GB: " + small.fitLabel());
+        Planner.Plan big = Planner.plan(phoneWith(4, 1.2, false), s.get(5).size, s.get(5).kvPerToken, s.get(5).ctxTrain, 0);
+        check(big.fit == Planner.Fit.NO, "Qwen3 4B does not fit a 4 GB phone: " + big.fitLabel());
+        Planner.Plan mid = Planner.plan(phoneWith(6, 2, false), s.get(4).size, s.get(4).kvPerToken, s.get(4).ctxTrain, 0);
+        check(mid.ctx < 4096 || mid.fit != Planner.Fit.GOOD, "Llama 3B on 6 GB is not an easy fit: " + mid.fitLabel() + " ctx " + mid.ctx);
+        check(small.tokLow < small.tokS && small.tokS < small.tokHigh && !small.measured, "guessed speed range");
+        double bw = Planner.bandwidthFrom(20, s.get(3).size, s.get(3).kvPerToken, 500);
+        Planner.Plan m = Planner.plan(eight, s.get(3).size, s.get(3).kvPerToken, s.get(3).ctxTrain, bw);
+        check(m.measured && Math.abs(m.tokS - 20) < 3, "measured speed carried into estimates: " + m.tokS);
+        // every suggested model has a plausible size and KV
+        boolean sane = true;
+        for (Hub.Model x : s) {
+            sane &= x.size > 300e6 && x.size < 3e9 && x.kvPerToken > 0 && x.file.endsWith(".gguf");
+        }
+        check(sane, "suggested models look complete");
+    }
+
+    static void hub() {
+        String tree = "[{\"type\":\"file\",\"path\":\"README.md\",\"size\":100},"
+                + "{\"type\":\"file\",\"path\":\"Qwen3-1.7B-Q4_K_M.gguf\",\"size\":134,\"lfs\":{\"size\":1107409472}},"
+                + "{\"type\":\"file\",\"path\":\"mmproj-F16.gguf\",\"size\":5},"
+                + "{\"type\":\"file\",\"path\":\"BF16/big-00001-of-00002.gguf\",\"size\":5},"
+                + "{\"type\":\"directory\",\"path\":\"BF16\"}]";
+        List<Hub.Model> f = Hub.parseFiles("unsloth/Qwen3-1.7B-GGUF", tree);
+        check(f.size() == 1 && f.get(0).size == 1107409472L && f.get(0).title.equals("Qwen3-1.7B-Q4_K_M"),
+                "file list keeps single-file GGUF models with LFS sizes");
+        check(f.get(0).url().equals("https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf?download=true"),
+                "download address");
+        check(Hub.parseSearch("[{\"id\":\"a/b-GGUF\"},{\"id\":\"c/d\"}]").size() == 2, "search results");
+        check(Hub.encodePath("dir/a b+c.gguf").equals("dir/a%20b%2Bc.gguf"), "path encoding");
+    }
+
+    /** Resumable download against a local server that honours Range and drops the first try. */
+    static void download(String tiny) throws Exception {
+        final byte[] data = Files.readAllBytes(new File(tiny).toPath());
+        final AtomicInteger requests = new AtomicInteger();
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        srv.createContext("/m.gguf", new HttpHandler() {
+            public void handle(HttpExchange ex) throws IOException {
+                int n = requests.incrementAndGet();
+                String range = ex.getRequestHeaders().getFirst("Range");
+                int start = 0;
+                if (range != null && range.startsWith("bytes=")) {
+                    start = Integer.parseInt(range.substring(6, range.indexOf('-')));
+                }
+                int len = data.length - start;
+                ex.getResponseHeaders().add("Content-Length", String.valueOf(len));
+                ex.sendResponseHeaders(start > 0 ? 206 : 200, len);
+                OutputStream o = ex.getResponseBody();
+                // first request: send a third of the file, then drop the connection
+                int send = n == 1 ? len / 3 : len;
+                try {
+                    o.write(data, start, send);
+                    o.flush();
+                } finally {
+                    if (n == 1) {
+                        ex.getHttpContext().getServer();
+                        ex.close();
+                    } else {
+                        o.close();
+                    }
+                }
+            }
+        });
+        srv.start();
+        String url = "http://127.0.0.1:" + srv.getAddress().getPort() + "/m.gguf";
+        File dir = Files.createTempDirectory("dl").toFile();
+        File dest = new File(dir, "m.gguf");
+        boolean firstFailed = false;
+        try {
+            Hub.download(url, dest, data.length, new AtomicBoolean(false), null);
+        } catch (IOException e) {
+            firstFailed = true;
+        }
+        long partial = new File(dest.getPath() + ".part").length();
+        Hub.download(url, dest, data.length, new AtomicBoolean(false), null);
+        srv.stop(0);
+        check(firstFailed && partial > 0 && partial < data.length, "interrupted download keeps its part (" + partial + " bytes)");
+        check(dest.length() == data.length && Arrays.equals(Files.readAllBytes(dest.toPath()), data),
+                "resumed download is complete and identical");
+    }
+
+    static void visible() {
+        check(Engine.visibleReply("<think>\nhmm</think>\n\nHello!").equals("Hello!"), "thinking hidden");
+        check(Engine.visibleReply("<think>\nstill going").equals("Thinking…"), "thinking in progress");
+        check(Engine.unescape(Engine.escape("a\\b\nc\r")).equals("a\\b\nc\r"), "line escaping round trip");
+    }
+
+    static void engine(String tiny, List<String> prefix) throws Exception {
+        final CountDownLatch ready = new CountDownLatch(1);
+        final CountDownLatch[] done = {new CountDownLatch(1)};
+        final StringBuilder text = new StringBuilder();
+        final Engine.Stats[] last = new Engine.Stats[1];
+        final CountDownLatch exited = new CountDownLatch(1);
+        final int[] exitCode = {-1};
+        Engine e = new Engine();
+        List<String> cmd = new ArrayList<String>(prefix);
+        cmd.addAll(Arrays.asList("-m", tiny, "-c", "1024", "-t", "2"));
+        e.start(cmd, new Engine.Listener() {
+            public void onReady(int nCtx, int threads, long loadMs, String desc) {
+                ready.countDown();
+            }
+
+            public void onToken(String t) {
+                synchronized (text) {
+                    text.append(t);
+                }
+            }
+
+            public void onDone(Engine.Stats s) {
+                last[0] = s;
+                done[0].countDown();
+            }
+
+            public void onInfo(String t) {
+            }
+
+            public void onError(String t) {
+                System.out.println("engine error: " + t);
+            }
+
+            public void onExit(int code, boolean wasReady, String tail) {
+                exitCode[0] = code;
+                exited.countDown();
+            }
+        });
+        e.setSystem("You are a test.");
+        check(ready.await(120, TimeUnit.SECONDS) && e.isReady(), "engine loads the model");
+        e.ask("Hello\nthere");
+        Thread.sleep(1500);
+        e.stopReply();
+        check(done[0].await(120, TimeUnit.SECONDS), "engine stops a reply when asked");
+        check(last[0] != null && last[0].stopped && text.length() > 0, "reply streamed before the stop ("
+                + (last[0] == null ? 0 : last[0].genTokens) + " tokens)");
+        done[0] = new CountDownLatch(1);
+        e.reset();
+        e.ask("again");
+        Thread.sleep(800);
+        e.stopReply();
+        check(done[0].await(120, TimeUnit.SECONDS), "engine answers again after a reset");
+        e.stop();
+        check(exited.await(30, TimeUnit.SECONDS) && exitCode[0] == 0, "engine quits cleanly (code " + exitCode[0] + ")");
+    }
+}

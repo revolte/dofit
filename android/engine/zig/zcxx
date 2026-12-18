@@ -1,0 +1,3 @@
+#!/bin/sh
+# ZIG_MCPU picks the CPU features, for example generic+v8.2a+dotprod+fullfp16
+exec "${ZIG:-zig}" c++ -target aarch64-linux-musl -mcpu="${ZIG_MCPU:-generic}" "$@"
