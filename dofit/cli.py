@@ -155,6 +155,8 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
     ram = gb(best.ram_bytes) if ws >= best.ram_bytes else (
         f"{gb(ws)} working set ({gb(best.ram_bytes)} mapped from disk)")
     print(f"  GPU use  : {gb(best.gpu_bytes)}   RAM use: {ram}")
+    if planner.disk_line(p, best):
+        print(f"  disk     : {planner.disk_line(p, best)}")
     lo, hi = planner.speed_range(best)
     print(f"  speed    : ~{best.est_tok_s:.1f} tok/s at chat start (likely {lo:.0f}-{hi:.0f}), "
           f"~{best.est_tok_s_long:.1f} tok/s at {planner.DEPTH_LONG // 1024}k context")

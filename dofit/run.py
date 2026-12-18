@@ -90,6 +90,8 @@ def describe(p, plan):
     print(f"  memory : GPU {gb(plan.gpu_bytes)}, RAM {gb(min(ws, plan.ram_bytes))}"
           + (f" (+{gb(plan.ram_bytes - ws)} paged from disk as needed)"
              if ws < plan.ram_bytes else ""))
+    if planner.disk_line(p, plan):
+        print(f"  disk   : {planner.disk_line(p, plan)}")
     print(f"  context: {plan.n_ctx} tokens, KV cache {plan.kv_type}")
     print(f"  speed  : ~{plan.est_tok_s:.0f} tok/s (likely {lo:.0f}-{hi:.0f}), "
           f"~{plan.est_tok_s_long:.0f} tok/s once the chat reaches "

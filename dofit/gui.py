@@ -69,7 +69,8 @@ def model_label(spec):
         repo, _, quant = spec[3:].rpartition(":")
         return f"{repo.split('/')[-1]} {quant}"
     name = os.path.basename(spec)
-    return name[:-5] if name.lower().endswith(".gguf") else name
+    name = name[:-5] if name.lower().endswith(".gguf") else name
+    return re.sub(r"-\d{5}-of-\d{5}$", "", name)      # a split model: its name, not the part's
 
 
 CHAT_HINT = ("To chat here: start a model on the left (Local AI), or choose a service under "
@@ -111,6 +112,15 @@ def dofit_command(*args):
 
 DOWNLOAD_RE = re.compile(r"downloading ([\d.]+) / ([\d.]+) GB \((\d+)%\), (\d+) MB/s, (\S+) left")
 LOAD_RE = re.compile(r"loading the model(?:: (\d+)% \(([\d.]+) of ([\d.]+) GB\))?(?: \.\.\.)?,? (\d+) s")
+
+
+DISK_RE = re.compile(r"^  disk +: (.+)$", re.M)
+
+
+def disk_label(out):
+    """The text for a model that runs partly from disk, from `dofit plan`/`run` output, or ""."""
+    m = DISK_RE.search(out.replace("\r", "\n"))
+    return m.group(1).strip() if m else ""
 
 
 def progress_step(out):
@@ -222,6 +232,7 @@ class App:
         style.map("Accent.TButton", background=[("disabled", "#b9b4f0"), ("pressed", ACCENT_DARK),
                                                 ("active", ACCENT_DARK)])
         style.configure("Hint.TLabel", foreground="#666")
+        style.configure("Disk.TLabel", foreground="#a15c00")
         style.configure("Status.TLabel", font=("TkDefaultFont", 10, "bold"))
         style.configure("Load.Horizontal.TProgressbar", background=ACCENT, troughcolor="#e3e5ea",
                         thickness=14)
@@ -294,6 +305,10 @@ class App:
         self.progress = ttk.Progressbar(st, maximum=100, style="Load.Horizontal.TProgressbar")
         self.progress_var = tk.StringVar()
         self.progress_text = ttk.Label(st, textvariable=self.progress_var, style="Hint.TLabel")
+        # bigger than the memory: said here, not only in the log (shown only then)
+        self.disk_var = tk.StringVar()
+        self.disk_note = autowrap(ttk.Label(st, textvariable=self.disk_var, style="Disk.TLabel",
+                                            justify="left"))
 
         btns = ttk.Frame(f)
         btns.grid(row=3, column=0, sticky="ew", pady=(4, 0))
@@ -652,7 +667,8 @@ class App:
     def log_line(self, text):
         self.write_log(("" if self.log.index("end-1c").endswith(".0") else "\n") + text + "\n")
 
-    def run_task(self, *args):
+    def run_task(self, *args, look=None):
+        """Run `dofit args` into the log; `look` also gets each piece of output."""
         if self.task and self.task.running():
             messagebox.showinfo("Dofit", "Still busy with the last check; wait a moment.")
             return
@@ -660,16 +676,32 @@ class App:
 
         def done(code):
             self.ui(self.log_line, "" if code == 0 else f"(stopped with code {code})")
-        self.task = Proc(args, lambda t: self.ui(self.write_log, t), done)
+
+        def show(text):
+            self.write_log(text)
+            if look:
+                look(text)
+        self.task = Proc(args, lambda t: self.ui(show, t), done)
 
     def plan(self):
         spec = self.model_spec()
         if spec:
-            self.run_task("plan", spec, *self._ctx_args())
+            seen, name = [], self.spec_name(spec)
+
+            def look(text):
+                seen.append(text)
+                self.show_disk(name, disk_label("".join(seen)))
+            self.run_task("plan", spec, *self._ctx_args(), look=look)
 
     def recommend(self):
         text = self.search_var.get().strip()
         self.run_task("recommend", *(["--search", text] if text else []))
+
+    def spec_name(self, spec):
+        """The chosen model's name as shown to the user."""
+        sel = self.local_box.curselection()
+        return (self.local_list[sel[0]][0].split("   (")[0]
+                if self.source.get() == "local" and sel else model_label(spec))
 
     def start(self):
         spec = self.model_spec()
@@ -687,11 +719,10 @@ class App:
         self.ready_port = None
         self.stopping = False
         self._out_tail = ""
-        sel = self.local_box.curselection()
-        self.local_name = (self.local_list[sel[0]][0].split("   (")[0]
-                           if self.source.get() == "local" and sel else model_label(spec))
+        self.local_name = self.spec_name(spec)
         self.save_settings()
         self.log_line(f"> dofit run {spec} --port {port}")
+        self.show_disk("", "")
         self.show_progress("Starting ...", None, "Checking what fits on this PC")
         self.stop_btn.configure(state="normal")
         self.update_target()
@@ -705,6 +736,9 @@ class App:
         self.write_log(text)
         if gen != self.server_gen:          # the model being replaced, still stopping
             return
+        disk = disk_label(self._out_tail + text)
+        if disk:
+            self.show_disk(self.local_name, disk)
         self._out_tail = (self._out_tail + text)[-400:]
         if self.ready_port is None and "Ready in" in self._out_tail:
             self.ready_port = port
@@ -715,6 +749,14 @@ class App:
             step = progress_step(self._out_tail)
             if step:
                 self.show_progress(*step)
+
+    def show_disk(self, name, text):
+        """The note under the status: this model is bigger than the memory ("" hides it)."""
+        if text:
+            self.disk_var.set(f"{name} runs partly from disk: {text}.")
+            self.disk_note.pack(fill="x", side="bottom", pady=(2, 0))
+        else:
+            self.disk_note.pack_forget()
 
     def show_progress(self, title, pct=None, detail=""):
         """The bar under Start; pct None = busy without a known amount; title None hides it."""
@@ -753,6 +795,8 @@ class App:
             return
         self.ready_port = None
         self.show_progress(None)
+        if self.stopping or code == 0:
+            self.show_disk("", "")
         self.stop_btn.configure(state="disabled")
         self.status_var.set("No model running" if self.stopping or code == 0
                             else "Did not start: see the log")

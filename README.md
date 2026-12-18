@@ -108,7 +108,7 @@ install; on Linux, tkinter may be a separate package (`sudo apt install python3-
 - **Local AI (this PC):** pick a model from **Hugging Face** (search, or "Best for my PC"),
   one **already downloaded** (Ollama, LM Studio, Hugging Face and dofit's folders), or **your
   own `.gguf` file** (a fine-tune or merge you made: convert other formats with llama.cpp's
-  `convert_hf_to_gguf.py` first). "Check fit" shows the plan; "Start" downloads the model if
+  `convert_hf_to_gguf.py` first). "Check fit" shows the plan, and says so when a model is bigger than your memory and runs partly from disk; "Start" downloads the model if
   needed and runs it with `dofit run`; "Stop" shuts it down.
 - **Cloud AI:** Claude, ChatGPT, Gemini, Mistral, DeepSeek, Grok, Groq, OpenRouter, or any
   OpenAI-compatible server (Ollama, LM Studio, vLLM, ...). Paste your API key (or set

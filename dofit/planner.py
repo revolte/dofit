@@ -637,8 +637,10 @@ def make_plan(p, hw, n_ctx=None, kv_type=None, vram_reserve=None, **bw):
 
     candidates.sort(key=score)
     best = candidates[0]
+    over = best.ram_bytes - max(0, hw.ram_available - RAM_RESERVE)
+    if best.disk_streaming and over > 0:
+        best.breakdown["disk_bytes"] = int(min(over, p.total_bytes))
     if best.disk_streaming and p.is_moe:
-        over = best.ram_bytes - max(0, hw.ram_available - RAM_RESERVE)
         best.notes.append(
             f"the experts need {over / 1e9:.0f} GB more than the free RAM: rarely used ones "
             f"stay on disk (~{best.breakdown.get('moe_miss', 0):.0%} of expert reads, after "
@@ -653,6 +655,22 @@ def make_plan(p, hw, n_ctx=None, kv_type=None, vram_reserve=None, **bw):
     if p.is_moe:
         best.notes.append(f"MoE: {p.n_expert_used}/{p.n_expert} experts active per token")
     return best, candidates
+
+
+def disk_line(p, plan):
+    """One line on a model that runs partly from disk ("" when it fits in memory). Shown by
+    `plan` and `run`; the window reads it (gui.disk_label)."""
+    on_disk = plan.breakdown.get("disk_bytes", 0)
+    if not on_disk:
+        return ""
+    v = plan.est_tok_s
+    speed = f"{v:.0f}" if v >= 2 else f"{v:.1f}" if v >= 0.1 else f"{v:.2f}"
+    d = 0 if p.total_bytes >= 10e9 else 1
+    size = f"about {on_disk / 1e9:.{d}f} of {p.total_bytes / 1e9:.{d}f} GB stays on disk"
+    if p.is_moe:
+        # measured 10-25% under the estimate once warm, about half of it at first
+        return f"{size}; up to {speed} tok/s once warmed up, the first answers are slower"
+    return f"{size} and is read again for every token: very slow, about {speed} tok/s"
 
 
 def max_context(p, hw, kv_type="q8_0"):
