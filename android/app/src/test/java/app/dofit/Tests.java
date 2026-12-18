@@ -167,6 +167,13 @@ public class Tests {
                 "file list keeps single-file GGUF models with LFS sizes");
         check(f.get(0).url().equals("https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf?download=true"),
                 "download address");
+        // as in unsloth/Qwen4-35B-A3B-GGUF: the full models are split, only helper files are single
+        String helpers = "[{\"type\":\"file\",\"path\":\"MTP/mtp-Qwen4-35B-A3B-BF16.gguf\",\"size\":5},"
+                + "{\"type\":\"file\",\"path\":\"MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf\",\"size\":5},"
+                + "{\"type\":\"file\",\"path\":\"Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf\",\"size\":5}]";
+        check(Hub.parseFiles("a/b", helpers).isEmpty(), "helper files are not offered as chat models");
+        check(Hub.parseFiles("a/b", "[{\"type\":\"file\",\"path\":\"Qwen3.6-35B-A3B-MTP-UD-IQ4_NL.gguf\",\"size\":5}]")
+                .size() == 1, "a full model with MTP in its name is kept");
         check(Hub.parseSearch("[{\"id\":\"a/b-GGUF\"},{\"id\":\"c/d\"}]").size() == 2, "search results");
         check(Hub.encodePath("dir/a b+c.gguf").equals("dir/a%20b%2Bc.gguf"), "path encoding");
     }

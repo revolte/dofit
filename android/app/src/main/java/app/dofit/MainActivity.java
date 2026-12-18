@@ -456,7 +456,7 @@ public class MainActivity extends Activity {
         hubBox.removeAllViews();
         hubBox.addView(Ui.text(this, repo, 15, Ui.TEXT, true));
         if (files.isEmpty()) {
-            hubBox.addView(Ui.text(this, "This repository has no single-file GGUF models.", 14, Ui.DIM, false));
+            hubBox.addView(Ui.text(this, "No model here can run in this app: it needs a chat model in a single GGUF file.", 14, Ui.DIM, false));
             return;
         }
         for (final Hub.Model f : files) {

@@ -94,7 +94,15 @@ final class Hub {
         return out;
     }
 
-    /** The single-file GGUF models in a repository (no vision projectors, no split files). */
+    /** Files that only help a full model (faster replies, quantizing) and cannot chat alone.
+     *  Only the start of the name counts: "Qwen3.6-35B-A3B-MTP-Q4.gguf" is a full model. */
+    private static boolean isHelper(String lowPath) {
+        String file = lowPath.substring(lowPath.lastIndexOf('/') + 1);
+        return lowPath.contains("mmproj") || file.startsWith("mtp-") || file.startsWith("dflash-")
+                || file.startsWith("draft-") || file.startsWith("imatrix");
+    }
+
+    /** The single-file GGUF models in a repository (no helper files, no split files). */
     static List<Model> files(String repo) throws IOException {
         return parseFiles(repo, getText(HF + "/api/models/" + encodePath(repo) + "/tree/main?recursive=true"));
     }
@@ -108,7 +116,7 @@ final class Hub {
                 continue;
             }
             String low = path.toLowerCase(Locale.US);
-            if (!low.endsWith(".gguf") || low.contains("mmproj") || low.matches(".*-\\d{5}-of-\\d{5}\\.gguf")) {
+            if (!low.endsWith(".gguf") || isHelper(low) || low.matches(".*-\\d{5}-of-\\d{5}\\.gguf")) {
                 continue;
             }
             long size = Json.num(f.get("size"), 0);
