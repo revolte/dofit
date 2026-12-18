@@ -244,6 +244,7 @@ class ModelProfile:
     # per layer, without the experts: bytes to add for formats that are slow on the CPU
     # (nbytes * (cost - 1)); empty = none
     cpu_extra_bytes: list = field(default_factory=list)
+    nextn_bytes: int = 0        # weights of the MTP layers (0: unknown if n_nextn)
     vocab_id: str = ""          # tokenizer kind, e.g. "gpt2/qwen2" ("" = unknown)
 
     @property
@@ -352,11 +353,13 @@ def profile(model):
     type_bytes = {}
     cpu_extra = [0] * n_layers
     tensors_by_layer = {}
+    nextn_bytes = 0
     for t in model.tensors:
         mm = _LAYER_RE.match(t.name)
         if mm:
             tensors_by_layer.setdefault(int(mm.group(1)), []).append(t.name)
         if mm and int(mm.group(1)) >= n_layers:
+            nextn_bytes += t.nbytes
             continue  # MTP/NextN layer: skipped (TENSOR_SKIP) unless MTP is enabled
         count = 1
         for d in t.shape:
@@ -412,7 +415,7 @@ def profile(model):
         n_expert_used=int(model.get("expert_used_count", 0)),
         sliding_window=int(model.get("attention.sliding_window", 0)),
         max_expert_tensor=max_expert_tensor,
-        n_nextn=n_nextn, is_recr=is_recr, rs_bytes_per_layer=rs if any(is_recr) else 0,
+        n_nextn=n_nextn, nextn_bytes=nextn_bytes, is_recr=is_recr, rs_bytes_per_layer=rs if any(is_recr) else 0,
     )
 
 

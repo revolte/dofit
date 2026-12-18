@@ -53,7 +53,13 @@ def back_off(p, hw, plan):
     return None
 
 
-MTP_MOE_BATCH_BUFFER = 420 * MiB
+def mtp_moe_buffers(n_embd):
+    """GPU buffers MTP adds to a MoE plan at the 2048 batch, beside the layer itself. Measured:
+    Qwen3.6 (n_embd 2048) 416 MiB; Ornith-122B (3072) 488 for its compute buffer, 16 KV, 24
+    for the hidden rows, and 234 the plan's own compute buffer is short of on that model."""
+    return int(420 + max(0, n_embd - 2048) * 342 / 1024) * MiB
+
+
 
 
 def launch_plan(p, hw, n_ctx, kv_type, mtp, vram_reserve, slots=1):
@@ -61,17 +67,24 @@ def launch_plan(p, hw, n_ctx, kv_type, mtp, vram_reserve, slots=1):
     for what the plan itself does not count (the MTP layer and its buffers)."""
     reserve = vram_reserve
     if mtp:   # the MTP layer is loaded on the GPU on top of the plan
-        reserve += int(p.total_bytes * p.n_nextn / max(1, p.n_layers + p.n_nextn))
+        # its real size: Ornith-122B Q3's is 2.5 GiB (experts kept at Q8), 2.3x an average layer;
+        # counting 1.1 GiB made the first two starts run out of memory
+        reserve += p.nextn_bytes or int(p.total_bytes * p.n_nextn / max(1, p.n_layers + p.n_nextn))
         if p.is_moe:
-            # the MTP context has its own compute buffer, sized by the batch: at the MoE
-            # batch (2048) it needs 416 MiB (Qwen3.6, measured: start failed with OOM)
-            reserve += MTP_MOE_BATCH_BUFFER
+            reserve += mtp_moe_buffers(p.n_embd)
         if slots > 1:
             # measured 2026-12-01 (Qwen3.6 MTP, -np 2): the MTP draft pass ran out of GPU
             # memory mid-request with the default reserve; +1.2 GB per extra slot was stable.
             reserve += (slots - 1) * 1200 * MiB
     plan, _ = planner.make_plan(p, hw, n_ctx=n_ctx, kv_type=kv_type, vram_reserve=reserve)
     return plan
+
+
+def mtp_slows(p, plan):
+    """MTP guesses cost more than they give when experts come from disk: each checked guess
+    uses other experts. Ornith-122B, 2x RAM, 2 runs each: 4.2 tok/s prose and 3.8 code without,
+    3.1 and 3.4 with MTP, which also takes 1.3 to 3 GB of GPU memory."""
+    return p.is_moe and plan.disk_streaming
 
 
 def parallel_slots(extra):
@@ -326,6 +339,11 @@ def main(argv=None):
         more, hw = helper.place(small, hw, min(a.ctx or 8192, p.n_ctx_train))
         reserve += more
     plan = launch_plan(p, hw, a.ctx, a.kv, mtp, reserve, parallel_slots(extra))
+    if mtp and a.mtp == "auto" and mtp_slows(p, plan):
+        mtp = False
+        plan = launch_plan(p, hw, a.ctx, a.kv, mtp, reserve, parallel_slots(extra))
+        plan.notes.append("MTP speculative decoding is off: it slows down a model that runs "
+                          "partly from disk (--mtp on forces it)")
 
     print(f"dofit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     free = f"RAM {gb(hw.ram_available)} free"

@@ -235,7 +235,8 @@ def fetch_profile(variant, need_vocab=False):
         with open(cp, encoding="utf-8") as f:
             d = json.load(f)
         if (d.get("_size") == variant.size and "cpu_extra_bytes" in d   # else: older cache
-                and (d.get("vocab_id") or not need_vocab)):
+                and (d.get("vocab_id") or not need_vocab)
+                and ("nextn_bytes" in d or not d.get("n_nextn"))):
             d.pop("_size")
             d["name"] = planner.model_name(variant.files[0][0], d.get("name"))   # older caches
             return planner.ModelProfile(**d), 0

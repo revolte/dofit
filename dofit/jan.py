@@ -144,11 +144,13 @@ def _int(v):
 def plan_model(path, hw, ctx, kv, mtp_mode, reserve, current=None):
     """Profile, plan and MTP choice for one model. ctx None: the largest context that stays
     fast (planner.pick_context), or the app's `current` one if larger and it fits."""
-    from .run import launch_plan          # run imports cli/bench; keep `jan` light to import
+    from .run import launch_plan, mtp_slows          # run imports cli/bench; keep `jan` light to import
     p = planner.profile(read_gguf(path))
     mtp = mtp_mode == "on" or (mtp_mode == "auto" and p.n_nextn > 0)
     _, plan = planner.pick_context(lambda n: launch_plan(p, hw, n, kv, mtp, reserve),
                                    p.n_ctx_train, want=ctx, current=current)
+    if mtp and mtp_mode == "auto" and mtp_slows(p, plan):
+        return (p, *plan_model(path, hw, ctx, kv, "off", reserve, current)[1:])
     return p, plan, mtp
 
 
