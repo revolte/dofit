@@ -52,12 +52,13 @@ def ollama_models():
 
 GGUF_CACHES = [os.environ.get("HF_HUB_CACHE") or os.path.join(
                    os.environ.get("HF_HOME", os.path.normpath(os.path.expanduser("~/.cache/huggingface"))), "hub"),
-               os.environ.get("LLAMA_CACHE") or os.path.normpath(os.path.expanduser("~/.cache/llama.cpp"))]
+               os.environ.get("LLAMA_CACHE") or os.path.normpath(os.path.expanduser("~/.cache/llama.cpp")),
+               os.path.normpath(os.path.expanduser("~/.cache/dofit/models"))]   # = hf.MODELS
 
 
 def cached_gguf_models():
-    """Yield (name, path) for GGUF files downloaded by Hugging Face tools or llama.cpp
-    (including `dofit run hf:...`). Shards other than the first are skipped."""
+    """Yield (name, path) for GGUF files downloaded by Hugging Face tools, llama.cpp
+    or dofit (`dofit run hf:...`). Shards other than the first are skipped."""
     for root in GGUF_CACHES:
         if not os.path.isdir(root):
             continue

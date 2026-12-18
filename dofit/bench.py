@@ -1,10 +1,11 @@
 """Run a dofit plan for real with llama-server and compare predicted vs measured.
 
-  dofit bench qwen3:8b [--ctx 8192] [--server PATH] [--out results.jsonl]
+  dofit bench <model.gguf | ollama-name | hf:repo:QUANT> [--ctx 8192] [--server PATH] [--out results.jsonl]
 """
 import argparse
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ import tempfile
 import time
 import urllib.request
 
-from . import hardware, planner
+from . import __version__, hardware, planner
 from .gguf_reader import shard_paths
 from .pagecache import evict
 from .cli import resolve
@@ -222,6 +223,39 @@ def _fmt(x):
 hw_for_report = None
 
 
+def shareable(x):
+    """The same record without folder names: paths show the user's name, and results files are
+    meant to be shared. Model files and programs keep their file name."""
+    if isinstance(x, dict):
+        return {k: shareable(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [shareable(v) for v in x]
+    if not isinstance(x, str):
+        return x
+    for home in sorted({os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~"))}, key=len, reverse=True):
+        if len(home) > 3:
+            for h in {home, home.replace("\\", "/")}:
+                x = re.sub(re.escape(h) + r"(?![^\\/\s\"'])", "~", x, flags=re.I if os.name == "nt" else 0)
+    return x
+
+
+def model_file(name):
+    """The model's file; hf:<repo>:<quant> is downloaded first when it is not here yet."""
+    if not name.startswith("hf:"):
+        return resolve(name)
+    from . import hf
+    try:
+        return hf.download(hf.find_variant(name[3:]))
+    except (ValueError, OSError) as e:
+        sys.exit(f"cannot use {name}: {e}")
+
+
+def machine_info(hw):
+    """What the speeds depend on, without names of people or computers."""
+    return {"cpu": hardware.cpu_name(), "gpus": [g.name for g in hw.gpus], "ram_bytes": hw.ram_total,
+            "os": f"{platform.system()} {platform.release()}", "dofit": __version__}
+
+
 def report(name, p, plan, pred, meas):
     print(f"\n=== {name}: {plan.strategy}, ngl={plan.ngl}, n_cpu_moe={plan.n_cpu_moe}, "
           f"ctx={plan.n_ctx}, kv={plan.kv_type}")
@@ -275,7 +309,7 @@ def main(argv=None):
     threads = a.threads or hw.cpu_threads
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     for m in a.models:
-        path = resolve(m)
+        path = model_file(m)
         p = planner.profile(read_gguf(path))
         plan, _ = planner.make_plan(p, hw, n_ctx=a.ctx, kv_type=a.kv)
         if a.ngl is not None or a.n_cpu_moe is not None:
@@ -291,11 +325,11 @@ def main(argv=None):
                                 depth=meas.get("gen_depth", planner.DEPTH_SHORT))
         report(m, p, plan, pred, meas)
         with open(a.out, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"model": m, "time": time.strftime("%F %T"),
+            f.write(json.dumps(shareable({"model": m, "machine": machine_info(hw), "time": time.strftime("%F %T"),
                                 "plan": vars(plan), "predicted": pred,
                                 "measured": meas, "threads": threads,
                                 "extra": a.extra, "cold": a.cold, "state": state,
-                                "calibration": dict(planner.CAL)}) + "\n")
+                                "calibration": dict(planner.CAL)})) + "\n")
 
 
 if __name__ == "__main__":

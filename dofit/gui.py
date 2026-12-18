@@ -107,10 +107,11 @@ def downloaded_models():
     """(label, path) of GGUF models on this PC: Ollama, the Hugging Face and llama.cpp caches,
     dofit's own downloads and LM Studio. The same file found twice is listed once."""
     from . import cli, hf, lmstudio
-    found = list(cli.local_models())
+    found = []          # these first: their names say which repo a file is from
     for folder in (hf.MODELS, lmstudio.models_folder(lmstudio.lmstudio_home())):
         if os.path.isdir(folder):
             found += [(rel[:-5], path) for rel, path in lmstudio.lms_models(folder)]
+    found += cli.local_models()
     seen, out = set(), []
     for name, path in found:
         real = os.path.realpath(path)

@@ -190,7 +190,7 @@ A + means the estimate was faster than the measurement. The "likely" range print
 plan is as wide as these errors, so every measured speed falls inside it (the tests check this).
 
 **Known limits:**
-- Speeds have been measured on **one machine so far**. The memory model doesn't
+- Speeds have been measured on **two laptops so far**, both with NVIDIA cards. The memory model doesn't
   depend on the hardware, but speed does: run `dofit probe` on yours.
   Measurements from other machines are the most useful contribution right now
   (see below).
@@ -209,13 +209,17 @@ plan is as wide as these errors, so every measured speed falls inside it (the te
 The best way to make dofit accurate for everyone is to measure more machines:
 
 ```bash
-dofit probe                     # ~70 s, saves your machine's speeds
-dofit bench qwen3:8b --out my-machine.jsonl
+dofit bench hf:Qwen/Qwen3-0.6B-GGUF:Q8_0 hf:Qwen/Qwen3-4B-GGUF:Q4_K_M --out my-machine.jsonl
+dofit probe                     # saves your machine's speeds
+dofit bench hf:Qwen/Qwen3-0.6B-GGUF:Q8_0 hf:Qwen/Qwen3-4B-GGUF:Q4_K_M --out my-machine.jsonl
 ```
 
-`bench` starts llama-server with dofit's plan, reads llama.cpp's actual buffer
-sizes and the generation speed, prints predicted vs measured, and appends a JSON
-record. Sharing that file, together with your CPU, GPU and RAM, helps tune the model.
+The first line downloads two small models (about 3 GB) and shows how good dofit's default
+numbers are on your machine; the last one, how good they are after `dofit probe`. `bench` runs
+the model with dofit's plan, prints predicted vs measured memory and speed, and adds a record to
+the file: the processor, graphics card, RAM size, system, dofit version, speeds and settings.
+Your home folder is written as `~`, so your user name is not in it; look through the file
+before you share it.
 
 ## Development
 
