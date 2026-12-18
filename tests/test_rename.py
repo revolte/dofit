@@ -9,7 +9,9 @@ from dofit import cli, jan
 
 class Rename(unittest.TestCase):
     def test_moves_only_own_files(self):
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+        # "~" is HOME on Linux and macOS, USERPROFILE on Windows
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
             cfg = os.path.join(home, ".config", "modelfit")
             os.makedirs(os.path.join(cfg, "glossary"))          # pdftranslate's, must stay
             open(os.path.join(cfg, "calibration.json"), "w").close()

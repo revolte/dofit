@@ -166,7 +166,7 @@ def jan_models(data):
         mp = str(cfg.get("model_path", ""))
         if not mp:
             continue
-        gguf = mp if os.path.isabs(mp) else os.path.join(data, mp)
+        gguf = mp if os.path.isabs(mp) else os.path.normpath(os.path.join(data, mp))
         mid = os.path.relpath(d, root).replace(os.sep, "/")
         out.append((mid, yml, gguf, cfg))
     return sorted(out)

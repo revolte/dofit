@@ -64,8 +64,9 @@ class Settings(unittest.TestCase):
 
 class Models(unittest.TestCase):
     def test_lists_models_relative_and_absolute(self):
+        absolute = os.path.abspath("/models/b.gguf")      # with a drive letter on Windows
         with tempfile.TemporaryDirectory() as data:
-            for mid, mp in (("a", "llamacpp/models/a/model.gguf"), ("org/b", "/models/b.gguf")):
+            for mid, mp in (("a", "llamacpp/models/a/model.gguf"), ("org/b", absolute)):
                 d = os.path.join(data, "llamacpp", "models", *mid.split("/"))
                 os.makedirs(d)
                 with open(os.path.join(d, "model.yml"), "w") as f:
@@ -73,7 +74,7 @@ class Models(unittest.TestCase):
             found = {m[0]: m[2] for m in jan.jan_models(data)}
         self.assertEqual(set(found), {"a", "org/b"})
         self.assertTrue(found["a"].endswith(os.path.join("llamacpp", "models", "a", "model.gguf")))
-        self.assertEqual(found["org/b"], "/models/b.gguf")
+        self.assertEqual(found["org/b"], absolute)
 
     def test_global_fit_setting(self):
         with tempfile.TemporaryDirectory() as data:
