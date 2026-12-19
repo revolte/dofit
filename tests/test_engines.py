@@ -1,5 +1,9 @@
+import json
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from dofit import engines
 
@@ -34,6 +38,67 @@ class Engines(unittest.TestCase):
         self.assertEqual((args, env), (["--fit", "off"], {}))
         args, _ = engines.engine_args("llama.cpp", "/lc/llama-server", plan, mtp=True)
         self.assertIn("draft-mtp", args)
+
+
+class Dollama(unittest.TestCase):
+    def setUp(self):
+        engines._HELP.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def exe(self, folder, info=None):
+        d = os.path.join(self.tmp.name, folder)
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, engines.SERVER_EXE)
+        with open(p, "w") as f:
+            f.write("")
+        os.chmod(p, 0o755)
+        engines._HELP[p] = LLAMA_HELP
+        if info is not None:
+            with open(os.path.join(d, "dollama.json"), "w") as f:
+                json.dump(info, f)
+        return p
+
+    def test_kind_and_description_from_dollama_json(self):
+        info = {"name": "dollama", "version": "0.1.0", "llama_cpp": "b13501",
+                "patches": ["0001-server-checkpoint"]}
+        p = self.exe("dollama/bin", info)
+        self.assertEqual(engines.kind_of(p), "dollama")
+        self.assertEqual(engines.describe("dollama", p), "Dollama 0.1.0 (llama.cpp b13501, 1 patch)")
+        self.assertEqual(engines.describe("llama.cpp", p), "llama.cpp")
+
+    def test_other_json_is_not_dollama(self):
+        p = self.exe("lc", {"name": "something-else"})
+        self.assertEqual(engines.kind_of(p), "llama.cpp")
+
+    def test_dollama_comes_first_and_takes_llama_cpp_flags(self):
+        dol = self.exe("dollama/bin", {"name": "dollama"})
+        lc = self.exe("llama.cpp/build/bin")
+        with mock.patch.object(engines, "DOLLAMA_DIRS", [os.path.dirname(dol)]), \
+                mock.patch.object(engines, "LLAMA_DIRS", [os.path.dirname(lc)]), \
+                mock.patch.object(engines, "IK_DIRS", []), \
+                mock.patch.object(engines.shutil, "which", return_value=None), \
+                mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(engines.find_engines(), [("dollama", dol), ("llama.cpp", lc)])
+        plan = SimpleNamespace(n_cpu_moe=0, ram_bytes=0)
+        args, env = engines.engine_args("dollama", dol, plan, mtp=True)
+        self.assertEqual(args[:2], ["--fit", "off"])
+        self.assertIn("draft-mtp", args)
+
+    def test_same_binary_found_twice_is_listed_once(self):
+        dol = self.exe("dollama/bin", {"name": "dollama"})
+        with mock.patch.object(engines, "DOLLAMA_DIRS", [os.path.dirname(dol)]), \
+                mock.patch.object(engines, "LLAMA_DIRS", [os.path.dirname(dol)]), \
+                mock.patch.object(engines, "IK_DIRS", []), \
+                mock.patch.object(engines.shutil, "which", return_value=None), \
+                mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(engines.find_engines(), [("dollama", dol)])
+
+    def test_bench_prefers_dollama_and_skips_ik(self):
+        from dofit import bench
+        with mock.patch.object(engines, "find_engines",
+                               return_value=[("ik", "/ik/llama-server"), ("dollama", "/d/llama-server")]):
+            self.assertEqual(bench.find_server(), "/d/llama-server")
 
 
 class Slots(unittest.TestCase):

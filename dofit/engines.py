@@ -1,6 +1,9 @@
 """Inference engines dofit can launch, and their engine-specific flags.
 
-Two llama-server flavours are supported:
+Three llama-server flavours are supported:
+  - Dollama              llama.cpp with Dofit's own speed patches (a separate project),
+                         installed by its scripts/build.sh into ~/dollama/bin. Its folder
+                         holds dollama.json, which names the llama.cpp version and patches.
   - llama.cpp            https://github.com/ggml-org/llama.cpp
   - ik_llama.cpp (ik)    https://github.com/ikawrakow/ik_llama.cpp  (faster CPU expert
                          maths: +75% prompt and +20% generation speed on a 6 GB GPU)
@@ -17,12 +20,18 @@ where a prompt diverges from the cached one, so later requests restore the share
 With it, back to back on the same brochure: llama.cpp+MTP 407 s, patched ik+MTP 377 s (-7%).
 Stock ik builds do not have it, so llama.cpp stays the default.
 
-Both speak the same OpenAI-compatible API, so everything above `run` is unchanged.
+Dollama is llama.cpp plus patches (first: that same checkpoint fix, ported to llama.cpp,
+which already reuses chat prompts but not raw /completion prompts), so it takes the same
+flags as llama.cpp. When it is installed it comes first, then llama.cpp, then ik.
+
+All speak the same OpenAI-compatible API, so everything above `run` is unchanged.
 """
+import json
 import os
 import shutil
 import subprocess
 
+DOLLAMA_DIRS = ["~/dollama/bin"]
 IK_DIRS = ["~/ik_llama.cpp/build/bin", "~/llm-tools/ik_llama.cpp/build/bin"]
 # build folders, and a release zip unpacked into ~/llama.cpp (Windows, macOS)
 LLAMA_DIRS = ["~/llama.cpp/build/bin", "~/llm-tools/llama.cpp/build/bin", "~/llama.cpp"]
@@ -43,8 +52,37 @@ def server_help(path):
     return _HELP[path]
 
 
+NAMES = {"dollama": "Dollama", "llama.cpp": "llama.cpp", "ik": "ik_llama.cpp"}
+ORDER = {"dollama": 0, "llama.cpp": 1, "ik": 2}
+
+
+def dollama_info(path):
+    """The dollama.json that Dollama's build script writes next to its llama-server, or None."""
+    for d in {os.path.dirname(path), os.path.dirname(os.path.realpath(path))}:
+        try:
+            with open(os.path.join(d, "dollama.json"), encoding="utf-8-sig") as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(info, dict) and info.get("name") == "dollama":
+            return info
+    return None
+
+
+def describe(kind, path):
+    """'Dollama 0.1.0 (llama.cpp b13501, 1 patch)', 'llama.cpp' or 'ik_llama.cpp'."""
+    info = dollama_info(path) if kind == "dollama" else None
+    if not info:
+        return NAMES.get(kind, kind)
+    n = len(info.get("patches") or [])
+    return (f"Dollama {info.get('version', '?')} (llama.cpp {info.get('llama_cpp', '?')}, "
+            f"{n} patch{'es' if n != 1 else ''})")
+
+
 def kind_of(path):
-    """'ik' or 'llama.cpp', from the server's own --help."""
+    """'dollama', 'ik' or 'llama.cpp': Dollama from its dollama.json, the others from --help."""
+    if dollama_info(path):
+        return "dollama"
     h = server_help(path)
     return "ik" if ("--no-fused-moe" in h or "-fmoe" in h) else "llama.cpp"
 
@@ -55,22 +93,25 @@ def _executable(p):
 
 
 def find_engines(explicit=None):
-    """[(kind, path)] best first: llama.cpp, then ik_llama.cpp (see module notes)."""
+    """[(kind, path)] best first: Dollama, llama.cpp, then ik_llama.cpp (see module notes)."""
     if explicit:
         p = _executable(explicit)
         return [(kind_of(p), p)] if p else []
     found = []
-    for env, dirs in (("DOFIT_IK_SERVER", IK_DIRS), ("DOFIT_LLAMA_SERVER", LLAMA_DIRS)):
+    for env, dirs in (("DOFIT_DOLLAMA_SERVER", DOLLAMA_DIRS), ("DOFIT_IK_SERVER", IK_DIRS),
+                      ("DOFIT_LLAMA_SERVER", LLAMA_DIRS)):
         old = env.replace("DOFIT_", "MODELFIT_")       # the name before the rename (2026-12)
         cands = [os.environ.get(env) or os.environ.get(old)] + [os.path.join(d, SERVER_EXE) for d in dirs]
         if env == "DOFIT_LLAMA_SERVER":
             cands.insert(1, shutil.which("llama-server"))
+        elif env == "DOFIT_DOLLAMA_SERVER":
+            cands.insert(1, shutil.which("dollama-server"))
         for c in cands:
             p = c and _executable(c)
-            if p and p not in [f[1] for f in found]:
+            if p and os.path.realpath(p) not in [os.path.realpath(f[1]) for f in found]:
                 found.append((kind_of(p), p))
                 break
-    found.sort(key=lambda e: e[0] != "llama.cpp")
+    found.sort(key=lambda e: ORDER.get(e[0], 9))
     return found
 
 

@@ -61,7 +61,7 @@ class Windows(unittest.TestCase):
             os.chmod(exe, 0o755)
             with mock.patch.object(engines, "SERVER_EXE", "llama-server.exe"), \
                     mock.patch.object(engines, "LLAMA_DIRS", [d]), \
-                    mock.patch.object(engines, "IK_DIRS", []), \
+                    mock.patch.object(engines, "IK_DIRS", []), mock.patch.object(engines, "DOLLAMA_DIRS", []), \
                     mock.patch.object(engines.shutil, "which", return_value=None), \
                     mock.patch.dict(os.environ, {}, clear=False), \
                     mock.patch.object(engines, "kind_of", return_value="llama.cpp"):

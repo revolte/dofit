@@ -1,11 +1,11 @@
 """Plan and launch a model with llama-server in one command.
 
   dofit run <model.gguf | ollama-name | hf:repo:QUANT> [--ctx N] [--port 8080] [--dry-run]
-                          [--engine auto|ik|llama.cpp] [--mtp auto|on|off]
+                          [--engine auto|dollama|llama.cpp|ik] [--mtp auto|on|off]
                           [--helper <small model of the same family>]
                           [-- extra llama-server flags]
 
-The engine is llama.cpp; --engine ik uses ik_llama.cpp if installed (see engines.py
+The engine is Dollama when installed, else llama.cpp; --engine ik uses ik_llama.cpp if installed (see engines.py
 for measurements). Models that ship MTP heads get speculative decoding automatically.
 
 Memory is measured right before launch (free RAM/VRAM move a lot). If the GPU
@@ -326,9 +326,9 @@ def main(argv=None):
                     metavar="MB", help="GPU memory to leave free (default %(default)s)")
     ap.add_argument("--retries", type=int, default=4,
                     help="back-off steps to try if the GPU runs out of memory")
-    ap.add_argument("--server", help="path to llama-server (llama.cpp or ik_llama.cpp)")
-    ap.add_argument("--engine", choices=["auto", "ik", "llama.cpp"], default="auto",
-                    help="auto: llama.cpp, falling back to ik_llama.cpp")
+    ap.add_argument("--server", help="path to llama-server (Dollama, llama.cpp or ik_llama.cpp)")
+    ap.add_argument("--engine", choices=["auto", "dollama", "llama.cpp", "ik"], default="auto",
+                    help="auto: Dollama if installed, else llama.cpp, falling back to ik_llama.cpp")
     ap.add_argument("--mtp", choices=["auto", "on", "off"], default="auto",
                     help="speculative decoding with the model's MTP heads (auto: when present)")
     ap.add_argument("--moe-cache", choices=["auto", "on", "off"], default="auto",
@@ -379,7 +379,7 @@ def main(argv=None):
     mtp = a.mtp == "on" or (a.mtp == "auto" and p.n_nextn > 0 and engines.supports_mtp(server))
     small, reserve = None, a.vram_reserve * MiB
     if a.helper:
-        found = [e for e in found if a.dry_run or (e[0] == "llama.cpp" and helper.supported(e[1]))]
+        found = [e for e in found if a.dry_run or (e[0] != "ik" and helper.supported(e[1]))]
         if not found:
             sys.exit("--helper needs a newer llama.cpp (its llama-server must know "
                      "--spec-type draft-simple). Update llama.cpp, or leave --helper out.")
@@ -420,7 +420,7 @@ def main(argv=None):
     describe(p, plan)
     if small:
         helper.describe(small, p)
-    print(f"  engine : {'ik_llama.cpp' if kind == 'ik' else 'llama.cpp'} ({server})"
+    print(f"  engine : {engines.describe(kind, server)} ({server})"
           + ("  + MTP speculative decoding" if mtp else ""))
     if plan.disk_streaming and not p.is_moe:
         print("  WARNING: this model is larger than your free memory and will run very "

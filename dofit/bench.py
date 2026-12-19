@@ -7,7 +7,6 @@ import json
 import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,13 +32,12 @@ def server_hint():
 
 
 def find_server(explicit=None):
-    """llama-server: --server, $DOFIT_LLAMA_SERVER, PATH, then common build dirs."""
-    from .engines import LLAMA_DIRS, SERVER_EXE
-    for cand in (explicit, os.environ.get("DOFIT_LLAMA_SERVER"), os.environ.get("MODELFIT_LLAMA_SERVER"),
-                 shutil.which("llama-server"),
-                 *[os.path.normpath(os.path.expanduser(os.path.join(d, SERVER_EXE))) for d in LLAMA_DIRS]):
-        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
+    """llama-server: --server, else Dollama, then llama.cpp ($DOFIT_DOLLAMA_SERVER,
+    $DOFIT_LLAMA_SERVER, PATH, common build dirs); ik_llama.cpp only when named."""
+    from .engines import find_engines
+    for kind, path in find_engines(explicit):
+        if explicit or kind != "ik":
+            return path
     sys.exit(server_hint() if not explicit else f"llama-server not found at {explicit}")
 BUF_RE = re.compile(r"(\S+)\s+(model|KV|compute|RS) buffer size =\s*([\d.]+) MiB")
 PROMPT = ("Write a detailed, technical explanation of how virtual memory, paging and "
