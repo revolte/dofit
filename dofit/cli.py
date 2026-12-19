@@ -147,6 +147,12 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
     if p is None:
         p = planner.profile(read_gguf(path))
     best, _ = planner.make_plan(p, hw, n_ctx=ctx, kv_type=kv)
+    if p.is_moe and hw.gpus and not getattr(hw, "manual", False):    # as `run` would start it
+        from . import engines
+        from .run import with_moe_cache
+        found = engines.find_engines()
+        if found:
+            best = with_moe_cache(p, hw, best, *found[0], None, asked=False)
     moe = f", MoE {p.n_expert_used}/{p.n_expert} experts" if p.is_moe else ""
     print(f"\n=== {label or p.name}  [{p.arch}, {p.n_params_b:.1f}B params, "
           f"{p.quant}, {gb(p.total_bytes)}{moe}]")

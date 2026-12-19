@@ -88,16 +88,16 @@ def speed_range(plan):
     """(low, high) tok/s, the "likely" range shown with a plan. GPU-bound parts are precise;
     CPU-bound parts carry both the planner's own error, measured, and how much this CPU's
     speed varies from run to run (`dofit probe` measures it). Every measured speed in
-    tests/data/measured.json falls inside its range. With an expert cache, the range spans
-    both guesses of what it saves (see moe_cache_plan)."""
+    tests/data/measured.json falls inside its range."""
     b = plan.breakdown
+    if plan.moe_cache_mib:
+        return tuple(plan.est_tok_s * f for f in (1 - MOE_CACHE_SPREAD[0], 1 + MOE_CACHE_SPREAD[1]))
     total = b.get("read_gpu", 0) + b.get("read_cpu", 0)
     cpu_share = b.get("read_cpu", 0) / total if total else 0
     varies = cpu_share * CAL["cpu_spread"] / 2
     down = GPU_SPREAD + max(CPU_MODEL_LOW * cpu_share ** 0.5, varies)
     up = GPU_SPREAD + max(CPU_MODEL_HIGH * cpu_share ** 0.5, varies)
-    low, high = b.get("moe_cache_tok_s") or (plan.est_tok_s, plan.est_tok_s)
-    return low * (1 - down), high * (1 + up)
+    return plan.est_tok_s * (1 - down), plan.est_tok_s * (1 + up)
 
 
 CAL_PATH = os.path.normpath(os.path.expanduser("~/.config/dofit/calibration.json"))
@@ -190,16 +190,21 @@ MOE_WORKING_SET = 0.5             # share of CPU expert bytes actually touched (
 MOE_MISS_SLOPE = 0.09              # at 128 experts
 
 # llama.cpp's GPU cache of recently used MoE experts (--moe-cache-mib, from build b11480,
-# Oct 2026; --moe-cache-cpu-share from b12191; --moe-cache-fit from b13435). It holds single
-# experts, not whole layers, for layers whose experts all stay in RAM, and is used for batches of
-# up to 32 tokens (answers, MTP checks), not for reading prompts. Reported hit rates against the
-# share of experts it holds: 6% -> 69%, 10% -> 43-73%, 25% -> 75-90%, 30-33% -> 85-94% (llama.cpp
-# PRs 29887/30966 and users' reports). The line below stays under most of them.
-# On the reference laptop (2026-11-30, 6.5 GB free RAM, experts partly from disk) it lost to the
-# plain split: 8.9 / 17.4 tok/s (cpu share 0 / 1) vs 19.4. Not measured where experts fit in RAM.
+# Oct 2026; --moe-cache-cpu-share from b12191). It holds single experts, not whole layers, for
+# layers whose experts all stay in RAM, and is used for batches of up to 32 tokens (answers, MTP
+# checks), not for reading prompts. Measured 2026-12-19 on an 8 GB GPU with 30 GB RAM, against
+# the split into whole layers: Qwen3.6-35B with MTP 30 -> 57 tok/s, Qwen3-30B 30 -> 50,
+# gpt-oss-20b 37 -> 44, prompts read as fast, also with 32k contexts
+# (results/moe-cache-2026-12-19.md). With experts partly on disk it lost (laptop with 6.5 GB of
+# free RAM, 2026-11-30: 17 against 19 tok/s), so it is used only when all of them fit in RAM.
+MOE_CACHE_CPU_SHARE = 0.8          # of the missed experts computed on the CPU; best of 0 - 0.95
+MOE_CACHE_LAYER_S = 0.20e-3        # per layer and token, fitted on the same measurements
+MOE_CACHE_SPREAD = (0.20, 0.30)    # how far those measurements are from the estimate
 DEFAULT_PCIE_BW = 12e9             # uploads of missed experts; laptop PCIe 4.0 x8, pageable memory
-MOE_CACHE_MARGIN = 256 * MiB       # its own buffers, not measured yet
+MOE_CACHE_MARGIN = 256 * MiB       # its own buffers (peak GPU use measured 7.4 of 8 GB)
 MOE_CACHE_MIN = 512 * MiB
+MOE_CACHE_MIN_SHARE = 0.15         # of the experts; 20% is the smallest cache measured, and tiny
+                                   # ones were slower than none for others
 
 
 def moe_cache_hit_rate(share):
@@ -213,37 +218,29 @@ def moe_cache_plan(p, hw, plan, vram_reserve=None):
     `plan`; vram_reserve as given to make_plan."""
     if not p.is_moe:
         return None, "not a MoE model"
-    if not hw.gpus or plan.ngl < p.n_slots:
-        return None, "needs every layer on the GPU"
-    if plan.n_cpu_moe == 0:
+    if not hw.gpus:
+        return None, "no GPU"
+    if plan.n_cpu_moe == 0 and plan.ngl >= p.n_slots:
         return None, "every expert already fits on the GPU"
     if plan.disk_streaming:
         return None, ("the experts do not all fit in free RAM, so missed experts would come from "
                       "disk (measured slower than the plain split on a 6 GB laptop)")
     reserve = GPU_RESERVE if vram_reserve is None else vram_reserve
     vram = max(0, hw.vram_free - reserve)
-    base = evaluate(p, hw, plan.ngl, p.n_layers, plan.n_ctx, plan.kv_type,
+    base = evaluate(p, hw, p.n_slots, p.n_layers, plan.n_ctx, plan.kv_type,
                     n_ubatch=plan.n_ubatch)
     cache = (vram - base.gpu_bytes - MOE_CACHE_MARGIN) // MiB * MiB
     # llama.cpp refuses a cache smaller than one token's experts; keep room for two
     one_token = sum(p.layer_expert_bytes) * p.n_expert_used // max(1, p.n_expert)
-    if cache < max(MOE_CACHE_MIN, 2 * one_token):
+    if cache < max(MOE_CACHE_MIN, 2 * one_token, MOE_CACHE_MIN_SHARE * sum(p.layer_expert_bytes)):
         return None, f"only {max(0, cache) / GiB:.1f} GB of GPU memory left for the cache"
-    c = evaluate(p, hw, plan.ngl, p.n_layers, plan.n_ctx, plan.kv_type,
+    c = evaluate(p, hw, p.n_slots, p.n_layers, plan.n_ctx, plan.kv_type,
                  n_ubatch=plan.n_ubatch, moe_cache=cache)
     if c.disk_streaming or c.ram_bytes > max(0, hw.ram_available - RAM_RESERVE):
         return None, ("with every expert in RAM, the model would not fit in free RAM, so missed "
                       "experts would come from disk")
-    # The estimate above still charges every layer the CPU hand-off. With misses uploaded and
-    # computed on the GPU there may be none; how much remains is not measured yet.
-    t_off = 1 / c.est_tok_s - p.n_layers * moe_cpu_layer_cost()
-    fast = 1 / t_off if t_off > 0 else c.est_tok_s
-    c.breakdown["moe_cache_tok_s"] = (c.est_tok_s, fast)
-    c.notes.append(
-        f"expert cache: holds {cache / max(1, sum(p.layer_expert_bytes)):.0%} of the experts, "
-        f"about {c.breakdown['moe_cache_hit']:.0%} of expert reads expected from it; "
-        f"{c.est_tok_s:.0f} to {fast:.0f} tok/s, not yet measured on any PC like this one. "
-        "Compare `dofit bench MODEL` with `dofit bench MODEL --moe-cache`")
+    c.notes.append(f"expert cache: the GPU keeps the most recently used {cache / max(1, sum(p.layer_expert_bytes)):.0%} "
+                   "of the experts (--moe-cache off: whole layers instead)")
     return c, None
 
 
@@ -547,7 +544,8 @@ class Plan:
         if self.n_ubatch != N_UBATCH:
             a += ["-ub", str(self.n_ubatch), "-b", str(self.n_ubatch)]
         if self.moe_cache_mib:
-            a += ["--moe-cache-mib", str(self.moe_cache_mib)]
+            a += ["--moe-cache-mib", str(self.moe_cache_mib),
+                  "--moe-cache-cpu-share", str(MOE_CACHE_CPU_SHARE)]
         return a
 
     def llama_args(self, model_path, threads):
@@ -634,19 +632,19 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
     up_read, hit = 0.0, 0.0
     cached = sum(exp_cpu(i) for i in gpu_layers)
     if moe_cache and p.is_moe and cached:
-        # Expert cache (llama.cpp's defaults: misses are uploaded to the GPU, none computed on
-        # the CPU). Hits are read on the GPU, misses cross PCIe. The CPU hand-off per layer is
-        # still charged below: nearly every layer misses one of its 8 experts per token.
+        # Expert cache: hits are read on the GPU; of the misses, MOE_CACHE_CPU_SHARE are
+        # computed on the CPU and the rest cross PCIe.
         hit = moe_cache_hit_rate(moe_cache / cached)
         e_read = cached * act
         g_read += e_read * hit
-        up_read = e_read * (1 - hit)
-        c_read -= e_read
+        up_read = e_read * (1 - hit) * (1 - MOE_CACHE_CPU_SHARE)
+        c_read -= e_read * (1 - (1 - hit) * MOE_CACHE_CPU_SHARE)
     t = token_overhead + g_read / gpu_bw + up_read / CAL.get("pcie_bw", DEFAULT_PCIE_BW)
     t += (len(cpu_layers) + (0 if out_on_gpu else 1)) * cpu_layer_cost()
     if p.is_moe:
         # experts computed on the CPU: in RAM-expert layers on the GPU and in CPU layers alike
-        t += (sum(1 for i in gpu_layers if exp_cpu(i)) + len(cpu_layers)) * moe_cpu_layer_cost()
+        t += (sum(1 for i in gpu_layers if exp_cpu(i)) + len(cpu_layers)) * (
+            MOE_CACHE_LAYER_S if hit else moe_cpu_layer_cost())
     # formats the CPU decodes slowly take longer than their bytes (not for MoE experts: the one
     # MoE measured with IQ3_S experts, Qwen3.6, is already predicted within 7%)
     c_extra = sum(p.cpu_extra_bytes[i] for i in cpu_layers) if p.cpu_extra_bytes else 0

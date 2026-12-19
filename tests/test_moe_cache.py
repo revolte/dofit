@@ -35,6 +35,7 @@ class MoeCachePlan(unittest.TestCase):
         args = c.server_args("m.gguf", 6)
         self.assertEqual(args[args.index("--n-cpu-moe") + 1], str(self.p.n_layers))
         self.assertEqual(args[args.index("--moe-cache-mib") + 1], str(c.moe_cache_mib))
+        self.assertEqual(args[args.index("--moe-cache-cpu-share") + 1], "0.8")
         self.assertNotIn("--moe-cache-mib", plan.server_args("m.gguf", 6))
 
     def test_hit_rate_and_speed_range(self):
@@ -42,14 +43,11 @@ class MoeCachePlan(unittest.TestCase):
         plan, _ = planner.make_plan(self.p, hw)
         c, _ = planner.moe_cache_plan(self.p, hw, plan)
         self.assertTrue(0.6 < c.breakdown["moe_cache_hit"] <= 0.95)
-        low, high = c.breakdown["moe_cache_tok_s"]
-        self.assertEqual(low, c.est_tok_s)
-        self.assertGreater(high, low)
-        self.assertTrue(any("dofit bench" in n for n in c.notes))
         lo, hi = planner.speed_range(c)
-        self.assertLess(lo, low)
-        self.assertGreater(hi, high)
-        # the CPU reads only what the cache misses, and those cross PCIe instead
+        self.assertLess(lo, c.est_tok_s)
+        self.assertGreater(hi, c.est_tok_s)
+        self.assertGreater(c.est_tok_s, plan.est_tok_s)
+        # the CPU computes most of what the cache misses; the rest crosses PCIe
         self.assertLess(c.breakdown["read_cpu"], plan.breakdown["read_cpu"])
         self.assertGreater(c.breakdown["read_upload"], 0)
 
@@ -97,7 +95,8 @@ class RunWithCache(unittest.TestCase):
         self.hw = p16v()
         self.plan, _ = planner.make_plan(self.p, self.hw)
         engines._HELP.clear()
-        engines._HELP.update({"/new/llama-server": "--moe-cache-mib N  size\n",
+        engines._HELP.update({"/new/llama-server": "--moe-cache-mib N  size\n--moe-cache-cpu-share F\n",
+                              "/mid/llama-server": "--moe-cache-mib N  size\n",
                               "/old/llama-server": "--fit [on|off]\n"})
 
     def test_support_from_help(self):
@@ -105,12 +104,25 @@ class RunWithCache(unittest.TestCase):
         self.assertFalse(engines.supports_moe_cache("/old/llama-server"))
 
     def test_old_build_or_ik_keeps_the_plan(self):
-        for kind, server in (("llama.cpp", "/old/llama-server"), ("ik", "/new/llama-server")):
+        for kind, server in (("llama.cpp", "/old/llama-server"), ("llama.cpp", "/mid/llama-server"), ("ik", "/new/llama-server")):
             plan, _ = planner.make_plan(self.p, self.hw)
             out = run.with_moe_cache(self.p, self.hw, plan, kind, server, planner.GPU_RESERVE)
             self.assertIs(out, plan)
             self.assertEqual(out.moe_cache_mib, 0)
-            self.assertIn("b11480", out.notes[-1])
+            self.assertIn("b12191", out.notes[-1])
+
+    def test_silent_when_not_asked(self):
+        dense = load_profile("qwen3-4b")
+        plan, _ = planner.make_plan(dense, self.hw)
+        n = len(plan.notes)
+        run.with_moe_cache(dense, self.hw, plan, "llama.cpp", "/new/llama-server",
+                           planner.GPU_RESERVE, asked=False)
+        self.assertEqual(len(plan.notes), n)
+
+    def test_old_build_is_told_to_update(self):
+        out = run.with_moe_cache(self.p, self.hw, self.plan, "llama.cpp", "/old/llama-server",
+                                 planner.GPU_RESERVE, asked=False)
+        self.assertIn("b12191", out.notes[-1])
 
     def test_new_build_gets_the_cache(self):
         out = run.with_moe_cache(self.p, self.hw, self.plan, "llama.cpp", "/new/llama-server",

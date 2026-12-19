@@ -1,0 +1,33 @@
+1
+qwen36 8192 0.5 code 59.4 | text 51.0 | maroc 54.1 | long 51.9 read 878 (4683) | 7625 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.7 GB GPU cache of recently used experts
+qwen36 8192 0.65 code 63.1 | text 56.9 | maroc 55.9 | long 52.9 read 879 (4683) | 7625 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.7 GB GPU cache of recently used experts
+qwen36 8192 0.8 code 66.1 | text 55.5 | maroc 58.8 | long 50.3 read 877 (4683) | 7625 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.7 GB GPU cache of recently used experts
+qwen36 8192 0.8 code 64.6 | text 53.5 | maroc 57.5 | long 51.6 read 869 (4683) | 7625 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.7 GB GPU cache of recently used experts
+qwen36 8192 0.65 code 64.1 | text 57.0 | maroc 55.9 | long 52.4 read 876 (4683) | 7625 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.7 GB GPU cache of recently used experts
+qwen36 8192 0.5 code 59.2 | text 50.6 | maroc 54.1 | long 52.2 read 875 (4683) | 7625 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.7 GB GPU cache of recently used experts
+qwen30 8192 0.65 code 45.8 | text 49.6 | maroc 51.3 | long 34.0 read 913 (4610) | 7439 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 5.5 GB GPU cache of recently used experts
+qwen30 8192 0.8 code 48.4 | text 50.7 | maroc 52.7 | long 33.5 read 909 (4610) | 7439 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 5.5 GB GPU cache of recently used experts
+qwen30 8192 0.9 code 49.8 | text 50.6 | maroc 53.6 | long 35.1 read 745 (4610) | 7439 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 5.5 GB GPU cache of recently used experts
+qwen30 8192 0.9 code 49.7 | text 50.2 | maroc 52.5 | long 35.0 read 775 (4610) | 7439 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 5.5 GB GPU cache of recently used experts
+qwen30 8192 0.8 code 48.6 | text 50.3 | maroc 52.7 | long 33.5 read 813 (4610) | 7439 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 5.5 GB GPU cache of recently used experts
+qwen30 8192 0.65 code 45.9 | text 49.4 | maroc 50.5 | long 33.2 read 715 (4610) | 7439 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 5.5 GB GPU cache of recently used experts
+gptoss 8192 off code 37.8 | text 36.4 | maroc 35.7 | long 36.0 read 1258 (4505) | 7511 MiB, 35.00 W | MoE: all layers on GPU, experts of 10 layers in RAM
+gptoss 8192 0.65 code 43.1 | text 41.0 | maroc 45.2 | long 37.1 read 1232 (4505) | 7463 MiB, 35.00 W | MoE: all layers on GPU, experts of 24 layers in RAM, 5.5 GB GPU cache of recently used experts
+gptoss 8192 0.8 code 43.3 | text 41.4 | maroc 46.6 | long 39.4 read 1319 (4505) | 7463 MiB, 35.00 W | MoE: all layers on GPU, experts of 24 layers in RAM, 5.5 GB GPU cache of recently used experts
+gptoss 8192 0.8 code 43.4 | text 41.7 | maroc 46.7 | long 38.8 read 1303 (4505) | 7463 MiB, 35.00 W | MoE: all layers on GPU, experts of 24 layers in RAM, 5.5 GB GPU cache of recently used experts
+gptoss 8192 0.65 code 43.6 | text 40.7 | maroc 45.4 | long 37.4 read 1312 (4505) | 7463 MiB, 35.00 W | MoE: all layers on GPU, experts of 24 layers in RAM, 5.5 GB GPU cache of recently used experts
+gptoss 8192 off code 37.6 | text 37.9 | maroc 37.8 | long 36.4 read 1272 (4505) | 7511 MiB, 35.00 W | MoE: all layers on GPU, experts of 10 layers in RAM
+qwen36 32768 off text 27.3 | vlong 27.1 read 875 (16816) | long 32.2 read 873 (4683) | 7601 MiB, 35.00 W | MoE: all layers on GPU, experts of 32 layers in RAM
+qwen36 32768 0.5 text 50.8 | vlong 46.6 read 909 (16816) | long 51.7 read 870 (4683) | 7665 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.1 GB GPU cache of recently used experts
+qwen36 32768 0.8 text 53.9 | vlong 44.5 read 905 (16816) | long 55.4 read 868 (4683) | 7665 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.1 GB GPU cache of recently used experts
+qwen36 32768 0.8 text 55.9 | vlong 44.0 read 911 (16816) | long 55.7 read 872 (4683) | 7665 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.1 GB GPU cache of recently used experts
+qwen36 32768 0.5 text 50.8 | vlong 46.4 read 908 (16816) | long 51.9 read 870 (4683) | 7665 MiB, 35.00 W | MoE: all layers on GPU, experts of 40 layers in RAM, 3.1 GB GPU cache of recently used experts
+qwen36 32768 off text 30.2 | vlong 28.9 read 901 (16816) | long 32.2 read 868 (4683) | 7601 MiB, 35.00 W | MoE: all layers on GPU, experts of 32 layers in RAM
+qwen30 32768 off text 26.8 | vlong 17.2 read 757 (16295) | long 22.8 read 779 (4607) | 7409 MiB, 35.00 W | MoE: all layers on GPU, experts of 36 layers in RAM
+qwen30 32768 0.5 text 42.6 | vlong 18.7 read 832 (16295) | long 31.3 read 882 (4607) | 7423 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 4.2 GB GPU cache of recently used experts
+qwen30 32768 0.8 text 48.6 | vlong 20.6 read 818 (16295) | long 34.8 read 852 (4607) | 7423 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 4.2 GB GPU cache of recently used experts
+qwen30 32768 0.8 text 48.8 | vlong 20.6 read 827 (16295) | long 34.2 read 874 (4607) | 7423 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 4.2 GB GPU cache of recently used experts
+qwen30 32768 0.5 text 42.8 | vlong 18.8 read 834 (16295) | long 30.1 read 849 (4607) | 7423 MiB, 35.00 W | MoE: all layers on GPU, experts of 48 layers in RAM, 4.2 GB GPU cache of recently used experts
+qwen30 32768 off text 27.0 | vlong 17.2 read 774 (16295) | long 22.9 read 826 (4607) | 7409 MiB, 35.00 W | MoE: all layers on GPU, experts of 36 layers in RAM
+
+[exited with code 0]

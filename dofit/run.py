@@ -76,16 +76,24 @@ def launch_plan(p, hw, n_ctx, kv_type, mtp, vram_reserve, slots=1):
     return plan
 
 
-def with_moe_cache(p, hw, plan, kind, server, reserve, dry_run=False):
-    """`run --moe-cache on`: every expert in RAM and the freed GPU memory as llama.cpp's cache
-    of recently used experts, where it applies; otherwise `plan`, with a note saying why not."""
-    if kind != "llama.cpp" or not (dry_run or engines.supports_moe_cache(server)):
-        plan.notes.append("expert cache not used: it needs llama.cpp build b11480 or later "
-                          "(llama-server --moe-cache-mib)")
-        return plan
-    c, why = planner.moe_cache_plan(p, hw, plan, reserve)
+# llama-server options that place experts themselves: the automatic cache stays out of their way
+PLACES_EXPERTS = ("--moe-cache-mib", "--moe-cache-fit", "--n-cpu-moe", "-ncmoe", "--cpu-moe", "-cmoe",
+                  "-ot", "--override-tensor", "-ngl", "--n-gpu-layers", "--gpu-layers", "--fit", "-fit")
+
+
+def with_moe_cache(p, hw, plan, kind, server, reserve, dry_run=False, asked=True):
+    """The plan with every expert in RAM and the freed GPU memory as llama.cpp's cache of
+    recently used experts, where that applies; otherwise `plan`, with a note saying why not when
+    the user asked for the cache (`--moe-cache on`)."""
+    if kind != "llama.cpp" or not (engines.supports_moe_cache(server) or (asked and dry_run)):
+        c, why = None, "it needs llama.cpp build b12191 or later (llama-server --moe-cache-cpu-share)"
+        # worth saying without being asked too: an update would make this model faster
+        asked = asked or (kind == "llama.cpp" and planner.moe_cache_plan(p, hw, plan, reserve)[0] is not None)
+    else:
+        c, why = planner.moe_cache_plan(p, hw, plan, reserve)
     if c is None:
-        plan.notes.append(f"expert cache not used: {why}")
+        if asked:
+            plan.notes.append(f"expert cache not used: {why}")
         return plan
     return c
 
@@ -305,10 +313,10 @@ def main(argv=None):
                     help="auto: llama.cpp, falling back to ik_llama.cpp")
     ap.add_argument("--mtp", choices=["auto", "on", "off"], default="auto",
                     help="speculative decoding with the model's MTP heads (auto: when present)")
-    ap.add_argument("--moe-cache", choices=["off", "on"], default="off",
+    ap.add_argument("--moe-cache", choices=["auto", "on", "off"], default="auto",
                     help="MoE models: keep every expert in RAM and use the GPU memory this frees "
-                         "as llama.cpp's cache of recently used experts (needs llama.cpp b11480+; "
-                         "try it with `dofit bench MODEL --moe-cache` first)")
+                         "as llama.cpp's cache of recently used experts (auto: when all experts "
+                         "fit in RAM and llama.cpp is b12191 or later)")
     ap.add_argument("--helper", metavar="MODEL",
                     help="a small model of the same family (path, Ollama name or hf:<repo>:<quant>) "
                          "that guesses the next words for the big one: often much faster, most on code")
@@ -374,9 +382,13 @@ def main(argv=None):
         plan = launch_plan(p, hw, a.ctx, a.kv, mtp, reserve, parallel_slots(extra))
         plan.notes.append("MTP speculative decoding is off: it slows down a model that runs "
                           "partly from disk (--mtp on forces it)")
-    if a.moe_cache == "on":
+    # not together with a helper: not measured. `split` is what to go back to if it fails.
+    split = plan
+    if a.moe_cache == "on" or (a.moe_cache == "auto" and not small and p.is_moe
+                               and not any(x.split("=")[0] in PLACES_EXPERTS for x in extra)):
         plan = with_moe_cache(p, hw, plan, kind, server,
-                              launch_reserve(p, mtp, reserve, parallel_slots(extra)), a.dry_run)
+                              launch_reserve(p, mtp, reserve, parallel_slots(extra)), a.dry_run,
+                              asked=a.moe_cache == "on")
 
     print(f"dofit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     free = f"RAM {gb(hw.ram_available)} free"
@@ -438,6 +450,10 @@ def main(argv=None):
             print(f"  port {a.port} is still being released; waiting ...", flush=True)
             time.sleep(5)
             continue
+        if plan.moe_cache_mib and a.moe_cache == "auto":
+            print("  the expert cache did not start here; using whole layers instead", flush=True)
+            plan = split
+            continue
         if not any(m.lower() in low for m in OOM_MARKERS):
             if len(found) > 1:   # e.g. ik_llama.cpp cannot load this model: fall back
                 print(f"  {kind} failed to start; trying {found[1][0]} instead")
@@ -453,7 +469,9 @@ def main(argv=None):
             print("Out of GPU memory and nothing left to move off the GPU. "
                   "Try --ctx with a smaller value or a smaller model.\n" + failure[-800:])
             return 1
-        change = (f"experts of {plan.n_cpu_moe} -> {smaller.n_cpu_moe} layers in RAM"
+        change = (f"expert cache {plan.moe_cache_mib} -> {smaller.moe_cache_mib} MiB"
+                  if smaller.moe_cache_mib != plan.moe_cache_mib
+                  else f"experts of {plan.n_cpu_moe} -> {smaller.n_cpu_moe} layers in RAM"
                   if smaller.n_cpu_moe != plan.n_cpu_moe
                   else f"GPU layers {plan.ngl} -> {smaller.ngl}")
         print(f"  GPU ran out of memory; backing off: {change}")

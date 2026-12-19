@@ -148,7 +148,8 @@ def run(model_path, plan, server, threads, port=8099, n_predict=128, extra=(),
     if plan.n_ubatch != planner.N_UBATCH:
         args += ["-ub", str(plan.n_ubatch), "-b", str(plan.n_ubatch)]
     if plan.moe_cache_mib:
-        args += ["--moe-cache-mib", str(plan.moe_cache_mib)]
+        args += ["--moe-cache-mib", str(plan.moe_cache_mib),
+                 "--moe-cache-cpu-share", str(planner.MOE_CACHE_CPU_SHARE)]
     args += list(extra)
     if _supports(server, "--fit"):
         args += ["--fit", "off"]  # measure *our* plan, not llama.cpp's auto-fit
@@ -306,7 +307,7 @@ def main(argv=None):
     ap.add_argument("--moe-cache", action="store_true",
                     help="MoE: every expert in RAM, the freed GPU memory as llama.cpp's expert cache "
                          "(compare with a run without it)")
-    ap.add_argument("--extra", default="", help="extra llama-server flags, e.g. '--moe-cache-cpu-share 0.5'")
+    ap.add_argument("--extra", default="", help="extra llama-server flags, e.g. '--no-mmap'")
     ap.add_argument("--out", default=os.path.normpath(os.path.expanduser("~/.cache/dofit/bench.jsonl")),
                     help="results file (JSON lines, appended)")
     a = ap.parse_args(argv)
@@ -324,9 +325,9 @@ def main(argv=None):
                                     plan.n_cpu_moe if a.n_cpu_moe is None else a.n_cpu_moe,
                                     plan.n_ctx, plan.kv_type)
         if a.moe_cache:
-            if not _supports(a.server, "--moe-cache-mib"):
-                sys.exit("--moe-cache: this llama-server has no --moe-cache-mib (needs llama.cpp "
-                         "build b11480 or later)")
+            if not _supports(a.server, "--moe-cache-cpu-share"):
+                sys.exit("--moe-cache: this llama-server has no --moe-cache-cpu-share (needs "
+                         "llama.cpp build b12191 or later)")
             cached, why = planner.moe_cache_plan(p, hw, plan)
             if cached is None:
                 print(f"\n=== {m}: no expert cache: {why}")

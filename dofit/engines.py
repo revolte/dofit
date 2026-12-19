@@ -77,8 +77,10 @@ def supports_mtp(path):
 
 
 def supports_moe_cache(path):
-    """llama.cpp's GPU cache of recently used MoE experts (build b11480 and later)."""
-    return "--moe-cache-mib" in server_help(path)
+    """llama.cpp's GPU cache of recently used MoE experts, with part of the misses computed on
+    the CPU (build b12191 and later)."""
+    h = server_help(path)
+    return "--moe-cache-mib" in h and "--moe-cache-cpu-share" in h
 
 
 def safety_args(path, extra=()):
