@@ -88,14 +88,18 @@ def speed_range(plan):
     """(low, high) tok/s, the "likely" range shown with a plan. GPU-bound parts are precise;
     CPU-bound parts carry both the planner's own error, measured, and how much this CPU's
     speed varies from run to run (`dofit probe` measures it). Every measured speed in
-    tests/data/measured.json falls inside its range."""
+    tests/data/measured.json falls inside its range. With an expert cache, the range spans
+    both guesses of what it saves (see moe_cache_plan)."""
     b = plan.breakdown
     total = b.get("read_gpu", 0) + b.get("read_cpu", 0)
     cpu_share = b.get("read_cpu", 0) / total if total else 0
     varies = cpu_share * CAL["cpu_spread"] / 2
     down = GPU_SPREAD + max(CPU_MODEL_LOW * cpu_share ** 0.5, varies)
     up = GPU_SPREAD + max(CPU_MODEL_HIGH * cpu_share ** 0.5, varies)
-    return plan.est_tok_s * (1 - down), plan.est_tok_s * (1 + up)
+    low, high = b.get("moe_cache_tok_s") or (plan.est_tok_s, plan.est_tok_s)
+    return low * (1 - down), high * (1 + up)
+
+
 CAL_PATH = os.path.normpath(os.path.expanduser("~/.config/dofit/calibration.json"))
 
 
@@ -184,6 +188,64 @@ MOE_WORKING_SET = 0.5             # share of CPU expert bytes actually touched (
 # overflow 0.25 -> 1.0-1.9%, 0.49 -> 5.8-8.0%; Ornith-122B (256 experts) 0.48 -> 8-11%. More
 # experts = a longer tail of rare ones. See results/disk-speed-recheck-2026-12-18.md.
 MOE_MISS_SLOPE = 0.09              # at 128 experts
+
+# llama.cpp's GPU cache of recently used MoE experts (--moe-cache-mib, from build b11480,
+# Oct 2026; --moe-cache-cpu-share from b12191; --moe-cache-fit from b13435). It holds single
+# experts, not whole layers, for layers whose experts all stay in RAM, and is used for batches of
+# up to 32 tokens (answers, MTP checks), not for reading prompts. Reported hit rates against the
+# share of experts it holds: 6% -> 69%, 10% -> 43-73%, 25% -> 75-90%, 30-33% -> 85-94% (llama.cpp
+# PRs 29887/30966 and users' reports). The line below stays under most of them.
+# On the reference laptop (2026-11-30, 6.5 GB free RAM, experts partly from disk) it lost to the
+# plain split: 8.9 / 17.4 tok/s (cpu share 0 / 1) vs 19.4. Not measured where experts fit in RAM.
+DEFAULT_PCIE_BW = 12e9             # uploads of missed experts; laptop PCIe 4.0 x8, pageable memory
+MOE_CACHE_MARGIN = 256 * MiB       # its own buffers, not measured yet
+MOE_CACHE_MIN = 512 * MiB
+
+
+def moe_cache_hit_rate(share):
+    """Share of expert reads served by the cache, from the share of RAM experts it holds."""
+    return min(0.95, 0.6 + 0.9 * share) if share > 0 else 0.0
+
+
+def moe_cache_plan(p, hw, plan, vram_reserve=None):
+    """(plan, None) with all experts in RAM and the GPU memory this frees given to llama.cpp's
+    expert cache; (None, reason) when it does not apply. Same context, KV type and batch as
+    `plan`; vram_reserve as given to make_plan."""
+    if not p.is_moe:
+        return None, "not a MoE model"
+    if not hw.gpus or plan.ngl < p.n_slots:
+        return None, "needs every layer on the GPU"
+    if plan.n_cpu_moe == 0:
+        return None, "every expert already fits on the GPU"
+    if plan.disk_streaming:
+        return None, ("the experts do not all fit in free RAM, so missed experts would come from "
+                      "disk (measured slower than the plain split on a 6 GB laptop)")
+    reserve = GPU_RESERVE if vram_reserve is None else vram_reserve
+    vram = max(0, hw.vram_free - reserve)
+    base = evaluate(p, hw, plan.ngl, p.n_layers, plan.n_ctx, plan.kv_type,
+                    n_ubatch=plan.n_ubatch)
+    cache = (vram - base.gpu_bytes - MOE_CACHE_MARGIN) // MiB * MiB
+    # llama.cpp refuses a cache smaller than one token's experts; keep room for two
+    one_token = sum(p.layer_expert_bytes) * p.n_expert_used // max(1, p.n_expert)
+    if cache < max(MOE_CACHE_MIN, 2 * one_token):
+        return None, f"only {max(0, cache) / GiB:.1f} GB of GPU memory left for the cache"
+    c = evaluate(p, hw, plan.ngl, p.n_layers, plan.n_ctx, plan.kv_type,
+                 n_ubatch=plan.n_ubatch, moe_cache=cache)
+    if c.disk_streaming or c.ram_bytes > max(0, hw.ram_available - RAM_RESERVE):
+        return None, ("with every expert in RAM, the model would not fit in free RAM, so missed "
+                      "experts would come from disk")
+    # The estimate above still charges every layer the CPU hand-off. With misses uploaded and
+    # computed on the GPU there may be none; how much remains is not measured yet.
+    t_off = 1 / c.est_tok_s - p.n_layers * moe_cpu_layer_cost()
+    fast = 1 / t_off if t_off > 0 else c.est_tok_s
+    c.breakdown["moe_cache_tok_s"] = (c.est_tok_s, fast)
+    c.notes.append(
+        f"expert cache: holds {cache / max(1, sum(p.layer_expert_bytes)):.0%} of the experts, "
+        f"about {c.breakdown['moe_cache_hit']:.0%} of expert reads expected from it; "
+        f"{c.est_tok_s:.0f} to {fast:.0f} tok/s, not yet measured on any PC like this one. "
+        "Compare `dofit bench MODEL` with `dofit bench MODEL --moe-cache`")
+    return c, None
+
 
 # arch -> (pattern, dense_first) as in llama.cpp's load_swa_pattern() calls.
 # Only applied when the model has attention.sliding_window set.
@@ -472,6 +534,7 @@ class Plan:
     n_ubatch: int = N_UBATCH        # llama.cpp -ub/-b (bigger with experts in RAM)
     breakdown: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
+    moe_cache_mib: int = 0          # llama.cpp --moe-cache-mib (0: no expert cache)
 
     def server_args(self, model_path, threads):
         """llama-server arguments for this plan (without the executable)."""
@@ -483,6 +546,8 @@ class Plan:
             a += ["--n-cpu-moe", str(self.n_cpu_moe)]
         if self.n_ubatch != N_UBATCH:
             a += ["-ub", str(self.n_ubatch), "-b", str(self.n_ubatch)]
+        if self.moe_cache_mib:
+            a += ["--moe-cache-mib", str(self.moe_cache_mib)]
         return a
 
     def llama_args(self, model_path, threads):
@@ -494,9 +559,11 @@ DEPTH_SHORT, DEPTH_LONG = 256, 4096
 
 
 def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
-             disk_bw=None, token_overhead=None, depth=DEPTH_SHORT, n_ubatch=None):
+             disk_bw=None, token_overhead=None, depth=DEPTH_SHORT, n_ubatch=None,
+             moe_cache=0):
     """Memory use and speed estimate of one concrete llama.cpp configuration.
-    n_ubatch None: MOE_UBATCH when experts stay in RAM, else llama.cpp's 512."""
+    n_ubatch None: MOE_UBATCH when experts stay in RAM, else llama.cpp's 512.
+    moe_cache: bytes of llama.cpp's GPU cache of recently used experts (--moe-cache-mib)."""
     if n_ubatch is None:
         n_ubatch = MOE_UBATCH if (p.is_moe and n_cpu_moe > 0) else N_UBATCH
     gpu_bw = gpu_bw or CAL["gpu_bw"]
@@ -535,7 +602,10 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
     if p.rs_bytes_per_layer:
         b["gpu_rs"] = p.rs_bytes_per_layer * sum(1 for i in gpu_layers if p.is_recr[i])
         b["cpu_rs"] = p.rs_bytes_per_layer * sum(1 for i in cpu_layers if p.is_recr[i])
-    gpu_total = b["gpu_weights"] + b["gpu_kv"] + b["gpu_compute"] + b.get("gpu_rs", 0)
+    if moe_cache:
+        b["gpu_moe_cache"] = int(moe_cache)
+    gpu_total = (b["gpu_weights"] + b["gpu_kv"] + b["gpu_compute"] + b.get("gpu_rs", 0)
+                 + b.get("gpu_moe_cache", 0))
     ram_total = b["cpu_weights"] + b["cpu_kv"] + b.get("cpu_rs", 0) + 64 * MiB
     ram_free = max(0, hw.ram_available - RAM_RESERVE)
     # MoE experts are mmapped and paged in lazily: only the used ones need RAM.
@@ -561,7 +631,18 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
         g_read += p.output_bytes
     else:
         c_read += p.output_bytes
-    t = token_overhead + g_read / gpu_bw
+    up_read, hit = 0.0, 0.0
+    cached = sum(exp_cpu(i) for i in gpu_layers)
+    if moe_cache and p.is_moe and cached:
+        # Expert cache (llama.cpp's defaults: misses are uploaded to the GPU, none computed on
+        # the CPU). Hits are read on the GPU, misses cross PCIe. The CPU hand-off per layer is
+        # still charged below: nearly every layer misses one of its 8 experts per token.
+        hit = moe_cache_hit_rate(moe_cache / cached)
+        e_read = cached * act
+        g_read += e_read * hit
+        up_read = e_read * (1 - hit)
+        c_read -= e_read
+    t = token_overhead + g_read / gpu_bw + up_read / CAL.get("pcie_bw", DEFAULT_PCIE_BW)
     t += (len(cpu_layers) + (0 if out_on_gpu else 1)) * cpu_layer_cost()
     if p.is_moe:
         # experts computed on the CPU: in RAM-expert layers on the GPU and in CPU layers alike
@@ -596,6 +677,9 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
         strategy = "CPU only"
     elif ngl == slots and k == 0:
         strategy = "full GPU"
+    elif p.is_moe and ngl == slots and moe_cache and hit:
+        strategy = (f"MoE: all layers on GPU, experts of {k} layers in RAM, "
+                    f"{moe_cache / GiB:.1f} GB GPU cache of recently used experts")
     elif p.is_moe and ngl == slots:
         strategy = f"MoE: all layers on GPU, experts of {k} layers in RAM"
     elif p.is_moe and k > 0:
@@ -607,8 +691,11 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
         b["moe_miss"] = moe_miss_slope(p) * (ram_total - ram_free) / max(1, ram_total)
     b["read_gpu"], b["read_cpu"] = int(g_read), int(c_read)
     b["cpu_extra"] = int(c_extra)
+    if hit:
+        b["moe_cache_hit"], b["read_upload"] = hit, int(up_read)
     return Plan(strategy, n_ctx, kv_type, ngl, k, gpu_total, ram_total,
-                streaming, speed, speed_long, n_ubatch, b)
+                streaming, speed, speed_long, n_ubatch, b,
+                moe_cache_mib=int(moe_cache // MiB) if hit else 0)
 
 
 def breakdown(p, plan, hw=None):

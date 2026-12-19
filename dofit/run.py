@@ -39,6 +39,12 @@ def back_off(p, hw, plan):
     First the big prompt batch goes back to 512 tokens: the compute buffers (main and
     MTP) shrink by hundreds of MiB, which moving layers off the GPU barely changes."""
     L = p.n_layers
+    if plan.moe_cache_mib:
+        # an expert cache gives way first: half of it, then none (the experts stay in RAM)
+        half = plan.moe_cache_mib // 2 * MiB
+        return planner.evaluate(p, hw, plan.ngl, plan.n_cpu_moe, plan.n_ctx, plan.kv_type,
+                                n_ubatch=plan.n_ubatch,
+                                moe_cache=half if half >= planner.MOE_CACHE_MIN else 0)
     if plan.n_ubatch > planner.N_UBATCH:
         return planner.evaluate(p, hw, plan.ngl, plan.n_cpu_moe, plan.n_ctx, plan.kv_type,
                                 n_ubatch=planner.N_UBATCH)
@@ -65,6 +71,27 @@ def mtp_moe_buffers(n_embd):
 def launch_plan(p, hw, n_ctx, kv_type, mtp, vram_reserve, slots=1):
     """The plan `run` launches (and `jan` writes): make_plan with GPU memory set aside
     for what the plan itself does not count (the MTP layer and its buffers)."""
+    reserve = launch_reserve(p, mtp, vram_reserve, slots)
+    plan, _ = planner.make_plan(p, hw, n_ctx=n_ctx, kv_type=kv_type, vram_reserve=reserve)
+    return plan
+
+
+def with_moe_cache(p, hw, plan, kind, server, reserve, dry_run=False):
+    """`run --moe-cache on`: every expert in RAM and the freed GPU memory as llama.cpp's cache
+    of recently used experts, where it applies; otherwise `plan`, with a note saying why not."""
+    if kind != "llama.cpp" or not (dry_run or engines.supports_moe_cache(server)):
+        plan.notes.append("expert cache not used: it needs llama.cpp build b11480 or later "
+                          "(llama-server --moe-cache-mib)")
+        return plan
+    c, why = planner.moe_cache_plan(p, hw, plan, reserve)
+    if c is None:
+        plan.notes.append(f"expert cache not used: {why}")
+        return plan
+    return c
+
+
+def launch_reserve(p, mtp, vram_reserve, slots=1):
+    """GPU memory to set aside beside the plan (the MTP layer and its buffers)."""
     reserve = vram_reserve
     if mtp:   # the MTP layer is loaded on the GPU on top of the plan
         # its real size: Ornith-122B Q3's is 2.5 GiB (experts kept at Q8), 2.3x an average layer;
@@ -76,8 +103,7 @@ def launch_plan(p, hw, n_ctx, kv_type, mtp, vram_reserve, slots=1):
             # measured 2026-12-01 (Qwen3.6 MTP, -np 2): the MTP draft pass ran out of GPU
             # memory mid-request with the default reserve; +1.2 GB per extra slot was stable.
             reserve += (slots - 1) * 1200 * MiB
-    plan, _ = planner.make_plan(p, hw, n_ctx=n_ctx, kv_type=kv_type, vram_reserve=reserve)
-    return plan
+    return reserve
 
 
 def mtp_slows(p, plan):
@@ -279,6 +305,10 @@ def main(argv=None):
                     help="auto: llama.cpp, falling back to ik_llama.cpp")
     ap.add_argument("--mtp", choices=["auto", "on", "off"], default="auto",
                     help="speculative decoding with the model's MTP heads (auto: when present)")
+    ap.add_argument("--moe-cache", choices=["off", "on"], default="off",
+                    help="MoE models: keep every expert in RAM and use the GPU memory this frees "
+                         "as llama.cpp's cache of recently used experts (needs llama.cpp b11480+; "
+                         "try it with `dofit bench MODEL --moe-cache` first)")
     ap.add_argument("--helper", metavar="MODEL",
                     help="a small model of the same family (path, Ollama name or hf:<repo>:<quant>) "
                          "that guesses the next words for the big one: often much faster, most on code")
@@ -344,6 +374,9 @@ def main(argv=None):
         plan = launch_plan(p, hw, a.ctx, a.kv, mtp, reserve, parallel_slots(extra))
         plan.notes.append("MTP speculative decoding is off: it slows down a model that runs "
                           "partly from disk (--mtp on forces it)")
+    if a.moe_cache == "on":
+        plan = with_moe_cache(p, hw, plan, kind, server,
+                              launch_reserve(p, mtp, reserve, parallel_slots(extra)), a.dry_run)
 
     print(f"dofit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     free = f"RAM {gb(hw.ram_available)} free"

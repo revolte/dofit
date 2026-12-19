@@ -76,6 +76,11 @@ def supports_mtp(path):
     return "draft-mtp" in h or ("--spec-type" in h and "mtp" in h)
 
 
+def supports_moe_cache(path):
+    """llama.cpp's GPU cache of recently used MoE experts (build b11480 and later)."""
+    return "--moe-cache-mib" in server_help(path)
+
+
 def safety_args(path, extra=()):
     """Keep web pages from using the local server: llama-server allows every origin by
     default, so any site open in the browser could send it requests and read the answers.

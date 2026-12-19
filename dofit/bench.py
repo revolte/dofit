@@ -147,6 +147,8 @@ def run(model_path, plan, server, threads, port=8099, n_predict=128, extra=(),
         args += ["--n-cpu-moe", str(plan.n_cpu_moe)]
     if plan.n_ubatch != planner.N_UBATCH:
         args += ["-ub", str(plan.n_ubatch), "-b", str(plan.n_ubatch)]
+    if plan.moe_cache_mib:
+        args += ["--moe-cache-mib", str(plan.moe_cache_mib)]
     args += list(extra)
     if _supports(server, "--fit"):
         args += ["--fit", "off"]  # measure *our* plan, not llama.cpp's auto-fit
@@ -265,8 +267,9 @@ def report(name, p, plan, pred, meas):
         return
     b = meas["buffers"]
     print(f"  {'buffer (MiB)':<14}{'predicted':>10}{'measured':>10}{'error':>8}")
-    for k in ("gpu_weights", "gpu_kv", "gpu_rs", "gpu_compute", "cpu_weights", "cpu_kv"):
-        if k == "gpu_rs" and not pred.get(k) and not b.get(k):
+    for k in ("gpu_weights", "gpu_kv", "gpu_rs", "gpu_moe_cache", "gpu_compute", "cpu_weights",
+              "cpu_kv"):
+        if k in ("gpu_rs", "gpu_moe_cache") and not pred.get(k) and not b.get(k):
             continue
         m = b.get(k)
         e = f"{(pred.get(k, 0) - m) / m * 100:+6.0f}%" if m else ""
@@ -280,7 +283,8 @@ def report(name, p, plan, pred, meas):
     print(f"  speed: predicted {plan.est_tok_s:.1f} tok/s, measured {meas['gen_tok_s']} tok/s "
           f"({e:+.0f}%) generation, {meas['prompt_tok_s']} tok/s prompt; load {meas['load_s']}s")
     long_pred = planner.evaluate(p, hw_for_report, plan.ngl, plan.n_cpu_moe, plan.n_ctx,
-                                 plan.kv_type, depth=meas["long_depth"]).est_tok_s
+                                 plan.kv_type, depth=meas["long_depth"],
+                                 moe_cache=plan.moe_cache_mib * MiB).est_tok_s
     e = (long_pred - meas["long_gen_tok_s"]) / meas["long_gen_tok_s"] * 100
     print(f"  long prompt ({meas['runs'][-1]['prompt_n']} tokens): "
           f"{meas['long_prompt_tok_s']} tok/s prompt processing; generation predicted "
@@ -299,7 +303,10 @@ def main(argv=None):
     ap.add_argument("--server", help="path to llama-server (default: auto-detect)")
     ap.add_argument("--threads", type=int)
     ap.add_argument("--cold", action="store_true", help="evict model from page cache first")
-    ap.add_argument("--extra", default="", help="extra llama-server flags, e.g. '--moe-cache-mib 512'")
+    ap.add_argument("--moe-cache", action="store_true",
+                    help="MoE: every expert in RAM, the freed GPU memory as llama.cpp's expert cache "
+                         "(compare with a run without it)")
+    ap.add_argument("--extra", default="", help="extra llama-server flags, e.g. '--moe-cache-cpu-share 0.5'")
     ap.add_argument("--out", default=os.path.normpath(os.path.expanduser("~/.cache/dofit/bench.jsonl")),
                     help="results file (JSON lines, appended)")
     a = ap.parse_args(argv)
@@ -316,13 +323,25 @@ def main(argv=None):
             plan = planner.evaluate(p, hw, plan.ngl if a.ngl is None else a.ngl,
                                     plan.n_cpu_moe if a.n_cpu_moe is None else a.n_cpu_moe,
                                     plan.n_ctx, plan.kv_type)
+        if a.moe_cache:
+            if not _supports(a.server, "--moe-cache-mib"):
+                sys.exit("--moe-cache: this llama-server has no --moe-cache-mib (needs llama.cpp "
+                         "build b11480 or later)")
+            cached, why = planner.moe_cache_plan(p, hw, plan)
+            if cached is None:
+                print(f"\n=== {m}: no expert cache: {why}")
+                continue
+            plan = cached
+            for n in plan.notes:
+                print(f"  note: {n}")
         pred = plan.breakdown
         state = hardware.machine_state()
         meas = run(path, plan, a.server, threads, extra=a.extra.split(), cold=a.cold)
         global hw_for_report
         hw_for_report = hw
         plan = planner.evaluate(p, hw, plan.ngl, plan.n_cpu_moe, plan.n_ctx, plan.kv_type,
-                                depth=meas.get("gen_depth", planner.DEPTH_SHORT))
+                                depth=meas.get("gen_depth", planner.DEPTH_SHORT),
+                                n_ubatch=plan.n_ubatch, moe_cache=plan.moe_cache_mib * MiB)
         report(m, p, plan, pred, meas)
         with open(a.out, "a", encoding="utf-8") as f:
             f.write(json.dumps(shareable({"model": m, "machine": machine_info(hw), "time": time.strftime("%F %T"),
