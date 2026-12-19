@@ -129,6 +129,11 @@ class RunWithCache(unittest.TestCase):
                                  planner.GPU_RESERVE)
         self.assertGreater(out.moe_cache_mib, 0)
 
+    def test_dollama_gets_the_cache_too(self):
+        plan, _ = planner.make_plan(self.p, self.hw)
+        out = run.with_moe_cache(self.p, self.hw, plan, "dollama", "/new/llama-server", planner.GPU_RESERVE)
+        self.assertGreater(out.moe_cache_mib, 0)
+
     def test_back_off_shrinks_then_drops_the_cache(self):
         c, _ = planner.moe_cache_plan(self.p, self.hw, self.plan)
         b1 = run.back_off(self.p, self.hw, c)

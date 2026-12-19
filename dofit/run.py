@@ -85,10 +85,10 @@ def with_moe_cache(p, hw, plan, kind, server, reserve, dry_run=False, asked=True
     """The plan with every expert in RAM and the freed GPU memory as llama.cpp's cache of
     recently used experts, where that applies; otherwise `plan`, with a note saying why not when
     the user asked for the cache (`--moe-cache on`)."""
-    if kind != "llama.cpp" or not (engines.supports_moe_cache(server) or (asked and dry_run)):
+    if kind not in ("llama.cpp", "dollama") or not (engines.supports_moe_cache(server) or (asked and dry_run)):
         c, why = None, "it needs llama.cpp build b12191 or later (llama-server --moe-cache-cpu-share)"
         # worth saying without being asked too: an update would make this model faster
-        asked = asked or (kind == "llama.cpp" and planner.moe_cache_plan(p, hw, plan, reserve)[0] is not None)
+        asked = asked or (kind != "ik" and planner.moe_cache_plan(p, hw, plan, reserve)[0] is not None)
     else:
         c, why = planner.moe_cache_plan(p, hw, plan, reserve)
     if c is None:
