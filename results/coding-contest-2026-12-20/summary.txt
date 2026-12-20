@@ -1,0 +1,11 @@
+A qwen36 30/35 coder 26/35 glm 21/35
+B qwen36 17/18 coder 16/18 glm 11/18
+P qwen36 20/22 coder 18/22 glm 15/22
+C qwen36 26/48 coder 21/48 glm 17/48
+C easy qwen36 14/16 coder 15/16 glm 14/16
+C medium qwen36 8/16 coder 5/16 glm 2/16
+C hard qwen36 4/16 coder 1/16 glm 1/16
+cut off (length): qwen36 10 coder 6 glm 13
+A solved by nobody: ['calc']
+A qwen36 only: ['parse_duration', 'roman_strict', 'topo', 'balanced', 'business_days']
+A qwen36 failed, others ok: ['dijkstra', 'moving_median', 'human_size', 'islands']
