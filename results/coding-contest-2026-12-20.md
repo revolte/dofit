@@ -19,3 +19,15 @@ Qwen3.6-35B-A3B UD-IQ4_NL (+MTP), Qwen3-Coder-30B-A3B-Instruct Q4_K_M, GLM-4.7-F
 - GLM-4.7-Flash is a thinking model; thinking was off for everyone, its weakest setting. Not tested with thinking.
 - Even the winner failed 5 of 35 everyday tasks (wrong import `from typing import list`, recursion too deep on a 300x300
   grid, rounding edge cases): run its code and tests, do not trust it blindly.
+
+## Test & fix (dofit code) on the same 35 new tasks, Qwen3.6, AI writes its own tests, up to 3 tries
+
+| | single answer | with Test & fix |
+|---|---|---|
+| correct by my hidden tests | 30 / 35 | 32 / 35 |
+| said PASSED | - | 29, all 29 really correct |
+| said NOT PASSED | - | 6: 3 wrong, 3 actually correct (the AI's own tests expected wrong values) |
+
+Fixed by the loop: dijkstra, moving_median, islands. Made worse: roman_strict (passed alone, failed 3 tries;
+a rerun passed: answers are not fully repeatable). Time: 1671 s for 35 tasks (48 s each, median 10 tests).
+Bug found and fixed after the run: an unmarked example block (a drawn table) was taken as the solution.

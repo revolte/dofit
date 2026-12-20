@@ -1,0 +1,173 @@
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from dofit import codecheck as cc
+
+GOOD = "def add(a, b):\n    return a + b\n"
+BAD = "def add(a, b):\n    return a - b\n"
+TESTS = ("from solution import *\n\ndef test_small():\n    assert add(1, 2) == 3\n\n"
+         "def test_zero():\n    assert add(0, 0) == 0\n\ndef test_negative():\n    assert add(-1, 1) == 0\n")
+
+
+def answer(solution, tests=TESTS):
+    return f"Here you go.\n```python\n{solution}```\nAnd the tests:\n```python\n{tests}```\n"
+
+
+def fake_chat(replies):
+    seen = []
+
+    def chat(messages):
+        seen.append([m["content"] for m in messages])
+        return replies.pop(0)
+    chat.seen = seen
+    return chat
+
+
+class Split(unittest.TestCase):
+    def test_two_blocks(self):
+        s, t = cc.split_answer(answer(GOOD))
+        self.assertEqual(s.strip(), GOOD.strip())
+        self.assertIn("def test_small", t)
+
+    def test_tests_first_and_no_language(self):
+        s, t = cc.split_answer(f"```\n{TESTS}```\n```py\n{GOOD}```")
+        self.assertIn("return a + b", s)
+        self.assertIn("test_zero", t)
+
+    def test_only_solution(self):
+        s, t = cc.split_answer(f"```python\n{GOOD}```")
+        self.assertIn("return a + b", s)
+        self.assertIsNone(t)
+
+    def test_example_blocks_are_not_the_solution(self):
+        text = (f"```python\n{GOOD}```\nIt prints:\n```\nName | Age\n-----+---\n```\n"
+                f"```text\nsome output that is long enough to be the longest block of all\n```\n```python\n{TESTS}```")
+        s, t = cc.split_answer(text)
+        self.assertIn("return a + b", s)
+        self.assertIn("test_zero", t)
+
+    def test_count(self):
+        self.assertEqual(cc.count_tests(TESTS), 3)
+        self.assertEqual(cc.count_tests("assert 1 == 1"), 1)
+        self.assertEqual(cc.count_tests(""), 0)
+
+
+class Run(unittest.TestCase):
+    """Runs real code: in the sandbox where there is one, else after ask()."""
+    def run_tests(self, sol, tests=TESTS, **kw):
+        return cc.run_tests(sol, tests, ask=lambda: True, **kw)
+
+    def test_pass_and_fail(self):
+        r = self.run_tests(GOOD)
+        self.assertEqual((r["passed"], r["failed"]), (3, []))
+        r = self.run_tests(BAD)
+        self.assertEqual(r["passed"], 1)                    # add(0, 0) is still 0
+        self.assertEqual(sorted(r["failed"]), ["test_negative", "test_small"])
+        self.assertIn("FAILED test_small", r["output"])
+
+    def test_broken_solution(self):
+        r = self.run_tests("def add(a, b)\n    return a + b\n")
+        self.assertEqual(r["failed"], ["loading the modules"])
+        self.assertIn("SyntaxError", r["output"])
+
+    def test_tests_without_import_line(self):
+        r = self.run_tests(GOOD, "assert add(2, 2) == 4\n")
+        self.assertEqual((r["passed"], r["failed"]), (1, []))
+
+    def test_endless_loop_is_stopped(self):
+        r = self.run_tests("def add(a, b):\n    while True: pass\n", timeout=2)
+        self.assertTrue(r["failed"])
+
+    @unittest.skipUnless(cc.sandbox_kind() == "bwrap", "needs the Linux sandbox")
+    def test_sandbox_blocks_network_and_home(self):
+        secret = os.path.join(os.path.expanduser("~"), ".dofit-sandbox-probe")
+        with open(secret, "w") as f:
+            f.write("x")
+        self.addCleanup(os.remove, secret)
+        probe = (f"import socket, os\n"
+                 f"def test_no_network():\n"
+                 f"    try:\n        socket.create_connection(('1.1.1.1', 53), timeout=3)\n        assert False, 'network'\n"
+                 f"    except OSError: pass\n"
+                 f"def test_no_home():\n    assert not os.path.exists({secret!r})\n")
+        r = self.run_tests(GOOD, probe)
+        self.assertEqual(r["failed"], [], r["output"])
+        self.assertEqual(r["sandbox"], "bwrap")
+
+    def test_without_sandbox_asks_first(self):
+        with mock.patch.dict(cc._SANDBOX, {"kind": None}):
+            with self.assertRaises(cc.Refused):
+                cc.run_tests(GOOD, TESTS, ask=lambda: False)
+            r = cc.run_tests(GOOD, TESTS, ask=lambda: True)
+            self.assertEqual((r["passed"], r["sandbox"]), (3, None))
+
+
+class Loop(unittest.TestCase):
+    def solve(self, replies, **kw):
+        chat = fake_chat(list(replies))
+        rep = cc.solve("add two numbers", chat, ask=lambda: True, log=lambda *a: None, **kw)
+        return rep, chat
+
+    def test_fixed_on_second_try(self):
+        rep, chat = self.solve([answer(BAD), answer(GOOD)])
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["tries"], 2)
+        self.assertIn("FAILED test_small", chat.seen[1][-1])     # the failure went back to the AI
+        self.assertIn("return a + b", rep["solution"])
+
+    def test_gives_up(self):
+        rep, _ = self.solve([answer(BAD)] * 3, tries=3)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(rep["tries"], 3)
+        self.assertIn("NOT PASSED", cc.report_text(rep))
+
+    def test_user_tests_cannot_be_changed_by_the_ai(self):
+        weak = "from solution import *\ndef test_x():\n    assert True\n"
+        rep, chat = self.solve([answer(BAD, weak), f"```python\n{GOOD}```"], user_tests=TESTS)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["tests"], TESTS)
+        self.assertEqual(rep["tests_by"], "you")
+        self.assertIn("def test_negative", chat.seen[0][0])       # the AI saw the user's tests
+
+    def test_missing_tests_block_is_asked_again(self):
+        rep, chat = self.solve([f"```python\n{GOOD}```", answer(GOOD)])
+        self.assertTrue(rep["ok"])
+        self.assertIn("did not contain the tests", chat.seen[1][-1])
+
+    def test_weak_tests_are_reported(self):
+        one = "from solution import *\ndef test_a():\n    assert add(1, 1) == 2\n"
+        rep, _ = self.solve([answer(GOOD, one)])
+        self.assertTrue(rep["ok"])
+        self.assertIn("only 1 test", rep["note"])
+        self.assertIn("weaker", cc.report_text(rep))
+
+    def test_removed_tests_are_reported(self):
+        rep, _ = self.solve([answer(BAD, TESTS + "def test_d():\n    assert add(5, 5) == 10\n"), answer(GOOD)])
+        self.assertIn("removed tests", rep["note"])
+
+    def test_stop(self):
+        rep, _ = self.solve([answer(GOOD)], stop=lambda: True)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(rep["note"], "stopped")
+
+
+class Cli(unittest.TestCase):
+    def test_saves_only_when_passing(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        out = os.path.join(d.name, "sol.py")
+        with mock.patch.object(cc, "chat_function", return_value=fake_chat([answer(GOOD)])), \
+                mock.patch("builtins.print"):
+            self.assertEqual(cc.main(["add numbers", "--out", out, "--yes"]), 0)
+        with open(out) as f:
+            self.assertIn("return a + b", f.read())
+        out2 = out + "2"
+        with mock.patch.object(cc, "chat_function", return_value=fake_chat([answer(BAD)])), \
+                mock.patch("builtins.print"):
+            self.assertEqual(cc.main(["add numbers", "--out", out2, "--yes", "--tries", "1"]), 1)
+        self.assertFalse(os.path.exists(out2))
+
+
+if __name__ == "__main__":
+    unittest.main()

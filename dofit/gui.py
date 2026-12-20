@@ -504,6 +504,9 @@ class App:
         self.send_btn.pack(fill="x")
         self.halt_btn = ttk.Button(col, text="Stop", command=self.halt, state="disabled")
         self.halt_btn.pack(fill="x", pady=(4, 0))
+        # the message is a coding task: the AI writes Python code and tests, Dofit runs them
+        self.test_btn = ttk.Button(col, text="Test & fix", command=self.test_fix)
+        self.test_btn.pack(fill="x", pady=(4, 0))
         self.input.pack(side="left", fill="x", expand=True)
         self.input.bind("<Return>", self._enter)
         self.input.tag_configure("placeholder", foreground="#999")
@@ -1048,6 +1051,92 @@ class App:
 
     def halt(self):
         self.stop_answer = True
+
+    # ------------------------------------------------------------ test & fix --
+    def _ask_unsandboxed(self):
+        """From the worker thread: ask in the window whether to run code without a sandbox."""
+        done, box = threading.Event(), {}
+
+        def q():
+            box["ok"] = messagebox.askyesno(
+                "Dofit: run the AI's code?",
+                "This system has no sandbox (only Linux with bubblewrap has one).\n\n"
+                "The code the AI wrote would run as you, with access to your files and the "
+                "network, in a temporary folder, for at most 30 seconds.\n\nRun it?",
+                icon="warning", default="no")
+            done.set()
+        self.ui(q)
+        done.wait()
+        return box["ok"]
+
+    def test_fix(self):
+        """Treat the message as a Python coding task: write, run the tests, fix (codecheck)."""
+        if self.answering:
+            return
+        task = self.message_text()
+        if not task:
+            messagebox.showinfo("Dofit", "Describe the Python code you need in the message box, "
+                                         "then press Test & fix.")
+            self.input.focus_set()
+            return
+        t, why = self.target()
+        if not t:
+            messagebox.showinfo("Dofit", why + ".")
+            return
+        kind, base, key, model, label = t
+        if not model:
+            messagebox.showinfo("Dofit", "Choose a model.")
+            return
+        from . import codecheck
+        self.save_settings()
+        self.input.delete("1.0", "end")
+        if self._hint:
+            self._clear_chat()
+        self.chat_write("You (Test & fix)\n", "who", "you")
+        self.chat_write(task + "\n")
+        self.chat_write(f"{label}, checked by Dofit\n", "who")
+        self.answering, self.stop_answer = True, False
+        for b in (self.send_btn, self.test_btn):
+            b.configure(state="disabled")
+        self.halt_btn.configure(state="normal")
+        system = self.system_var.get().strip()
+
+        def work():
+            rep, err = None, None
+            try:
+                chat = codecheck.chat_function(kind, base, key, model, system,
+                                               stop=lambda: self.stop_answer)
+                rep = codecheck.solve(task, chat, ask=self._ask_unsandboxed,
+                                      log=lambda m: self.ui(self.chat_write, m + "\n", "think"),
+                                      stop=lambda: self.stop_answer)
+            except Exception as e:
+                err = e
+            self.ui(self._test_done, task, rep, err)
+        self._bg(work)
+
+    def _test_done(self, task, rep, err):
+        from . import codecheck
+        if err:
+            self.chat_write(f"[{err}]\n", "error")
+        if rep and rep["solution"]:
+            self.chat_write("\nsolution.py\n", "who")
+            self.chat_write(rep["solution"].rstrip() + "\n")
+            if rep["tests"] and rep["tests_by"] == "AI":
+                self.chat_write("\ntest_solution.py (written by the AI)\n", "who")
+                self.chat_write(rep["tests"].rstrip() + "\n")
+            if not rep["ok"] and rep["output"]:
+                self.chat_write("\nLast test run\n", "who")
+                self.chat_write(rep["output"][-codecheck.OUTPUT_TAIL:].rstrip() + "\n", "think")
+        if rep:
+            self.chat_write("\n" + codecheck.report_text(rep) + "\n", "ready" if rep["ok"] else "error")
+            if rep["solution"]:                     # follow-up questions can refer to it
+                self.history += [{"role": "user", "content": task},
+                                 {"role": "assistant", "content": "```python\n" + rep["solution"] + "\n```"}]
+        self.answering = False
+        for b in (self.send_btn, self.test_btn):
+            b.configure(state="normal")
+        self.halt_btn.configure(state="disabled")
+        self.input.focus_set()
 
     # ---------------------------------------------------------------- about --
     def about(self):

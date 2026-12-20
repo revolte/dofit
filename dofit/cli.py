@@ -179,7 +179,7 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
 
 
 SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama",
-            "lmstudio": "lmstudio", "setup": "setup", "gui": "gui"}
+            "lmstudio": "lmstudio", "setup": "setup", "gui": "gui", "code": "codecheck"}
 HELP = {"plan": "show the best way to run one model on this (or another) machine",
         "ollama": "plan Ollama's models; --apply MODEL gives Ollama a tuned copy",
         "hw": "show detected hardware",
@@ -190,7 +190,8 @@ HELP = {"plan": "show the best way to run one model on this (or another) machine
         "jan": "write dofit's plan into the Jan app's model settings (jan.ai)",
         "lmstudio": "write dofit's plan into LM Studio's model load settings (lmstudio.ai)",
         "setup": "tune every model in Jan, Ollama and LM Studio at once",
-        "gui": "open the Dofit window: run a local model or chat with a cloud AI"}
+        "gui": "open the Dofit window: run a local model or chat with a cloud AI",
+        "code": "the AI writes Python code and tests, Dofit runs them and has the AI fix failures"}
 
 
 def migrate_old_dirs():
