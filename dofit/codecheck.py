@@ -226,8 +226,9 @@ for n in ([] if failed else names):
                    -8: "crashed (arithmetic error, e.g. division by zero)"}.get(r.returncode, "killed by signal %d" % -r.returncode)
             err = [l for l in r.stderr.splitlines() if "ssert" in l or "runtime error" in l]
             why = err[-1] if err else why
-        elif r.returncode >= 0xC0000000:            # Windows exception codes
-            why = {0xC0000005: "crashed (access violation: null or bad pointer, or array index)",
+        elif r.returncode >= 0xC0000000 and not r.stderr.strip():     # Windows exception codes
+            why = {0xC0000409: "assert failed or abort()",
+                   0xC0000005: "crashed (access violation: null or bad pointer, or array index)",
                    0xC0000094: "crashed (integer division by zero)",
                    0xC00000FD: "crashed (stack overflow: endless recursion?)"}.get(
                        r.returncode, "crashed (Windows error 0x%08X)" % r.returncode)
