@@ -34,8 +34,8 @@ For comparison, a single answer with no tests got 26 of these 48 in the contest.
 
 ## What it means
 
-- On everyday tasks PASSED was always right (34 of 35 tasks earlier). On contest problems normal Test &
-  fix said PASSED for wrong code 7 times, mostly on hard problems, where the AI's tests share the
+- On everyday tasks PASSED was almost always right (always in the earlier comparison, once wrong in
+  the check below). On contest problems normal Test & fix said PASSED for wrong code 7 times, mostly on hard problems, where the AI's tests share the
   code's misunderstanding or miss large and edge-case inputs.
 - **A** gets more correct, but it also says PASSED for wrong code more often (8), most of all on hard
   problems (6): tests written first still carry the same wrong idea of the task. Dropped.
