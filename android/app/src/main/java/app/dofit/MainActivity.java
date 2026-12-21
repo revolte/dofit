@@ -39,11 +39,25 @@ public class MainActivity extends Activity {
     private EditText search;
     private boolean renderQueued;
 
+    static final String AUTHOR = "revolte";
+
+    /** The app's version, from the manifest ("0.1.4"). */
+    String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "?";
+        }
+    }
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         store = Store.get(this);
         getWindow().getDecorView().setBackgroundColor(Ui.BG);
+        if (getActionBar() != null) {
+            getActionBar().setSubtitle("version " + version() + " · by " + AUTHOR);
+        }
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = Ui.column(this);
@@ -95,7 +109,8 @@ public class MainActivity extends Activity {
         root.addView(more);
 
         TextView foot = Ui.text(this, "Models run on this phone with llama.cpp. Your chats stay on the phone; "
-                + "the internet is only used to download models.", 12, Ui.DIM, false);
+                + "the internet is only used to download models.\n\nDofit for Android " + version()
+                + " · made by " + AUTHOR + " · github.com/revolte/dofit", 12, Ui.DIM, false);
         foot.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 24));
         root.addView(foot);
 
