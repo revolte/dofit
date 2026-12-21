@@ -33,10 +33,14 @@ jobs:
           sudo apt-get install -y qemu-user-static android-sdk-platform-23
           python3 -m pip install numpy pyyaml
       # llama.cpp's source and the engine build: about 4 minutes the first time
+      # the build folder and Zig's own cache together: the build points into Zig's cache, so one
+      # without the other fails ("libubsan_rt.a ... missing")
       - uses: actions/cache@v4
         with:
-          path: android/build/engine
-          key: android-engine-${{ hashFiles('android/engine/**', 'android/tools/build-engine.sh') }}
+          path: |
+            android/build/engine
+            ~/.cache/zig
+          key: android-engine-v2-${{ hashFiles('android/engine/**', 'android/tools/build-engine.sh') }}
       - name: Build the chat engine (the basic ARM build)
         run: VARIANTS=v8 sh android/tools/build-engine.sh
       - name: Run the tests
