@@ -36,6 +36,31 @@ except ImportError:          # Debian/Ubuntu ship tkinter separately
 IS_WINDOWS = os.name == "nt"
 AUTHOR = "revolte"
 HOMEPAGE = "https://github.com/revolte/dofit"
+
+
+def machine_summary(hw=None):
+    """One line about this computer for a feedback form: versions, RAM, GPUs and CPU. No names,
+    paths or files: the user sees it in the form before sending anything."""
+    import platform
+    from . import hardware
+    try:
+        hw = hw or hardware.detect()
+        gpus = ", ".join(f"{g.name} {g.vram_total / 2**30:.0f} GB" for g in hw.gpus) or "no GPU found"
+        parts = [f"{hw.ram_total / 2**30:.0f} GB RAM", gpus, hardware.cpu_name() or f"{hw.cpu_threads} threads"]
+    except Exception:                       # the form still opens without the details
+        parts = []
+    osname = f"{platform.system()} {platform.release()}".strip()
+    return ", ".join([f"Dofit {__version__}", osname, f"Python {platform.python_version()}"] + parts)
+
+
+def feedback_url(kind, hw=None):
+    """The GitHub page for kind "problem", "idea" or "talk", with the machine filled in for a problem."""
+    from urllib.parse import urlencode
+    if kind == "talk":
+        return HOMEPAGE + "/discussions"
+    if kind == "idea":
+        return HOMEPAGE + "/issues/new?" + urlencode({"template": "idea.yml"})
+    return HOMEPAGE + "/issues/new?" + urlencode({"template": "bug.yml", "machine": machine_summary(hw)})
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CONTEXTS = ["auto", "4096", "8192", "16384", "32768", "65536", "131072"]
 AUTO_GROW_MAX = 32768       # the window raises the context by itself up to this; larger: by hand
@@ -490,6 +515,8 @@ class App:
         self.target_var = tk.StringVar()
         # buttons first: when the window is narrow the label is cut, not the buttons
         ttk.Button(top, text="About", command=self.about).pack(side="right", padx=(4, 0))
+        self.feedback_btn = ttk.Button(top, text="Feedback", command=self.feedback)
+        self.feedback_btn.pack(side="right", padx=(4, 0))
         ttk.Button(top, text="New chat", command=self.new_chat).pack(side="right")
         autowrap(ttk.Label(top, textvariable=self.target_var, style="Status.TLabel")).pack(
             side="left", fill="x", expand=True)
@@ -1212,6 +1239,19 @@ class App:
         self.test_fix()
 
     # ---------------------------------------------------------------- about --
+    def feedback(self):
+        """A small menu: report a problem, suggest an idea, or ask / say thanks. Each opens a GitHub
+        page in the browser; nothing is sent until the user presses Submit there."""
+        m = tk.Menu(self.root, tearoff=0)
+        for label, kind in (("Report a problem ...", "problem"), ("Suggest an idea ...", "idea"),
+                            ("Ask a question or say how it works for you ...", "talk")):
+            m.add_command(label=label, command=lambda k=kind: webbrowser.open(feedback_url(k)))
+        b = self.feedback_btn
+        try:
+            m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+        finally:
+            m.grab_release()
+
     def about(self):
         if getattr(self, "_about", None) and self._about.winfo_exists():
             self._about.lift()

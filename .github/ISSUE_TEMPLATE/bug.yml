@@ -1,0 +1,31 @@
+name: Something went wrong
+description: Dofit crashed, gave a wrong plan, or a model did not start.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: machine
+    attributes:
+      label: Your machine
+      description: The window's Feedback button fills this in. From the terminal, paste the first lines of `dofit plan MODEL`.
+      placeholder: "Dofit 0.1.24, Windows 11, 16 GB RAM, NVIDIA RTX 4060 8 GB"
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The model file or Hugging Face name, if a model was involved.
+      placeholder: "unsloth/Qwen3.6-35B-A3B-GGUF, UD-IQ4_NL"
+  - type: textarea
+    id: output
+    attributes:
+      label: Output or error message
+      description: Paste it here; it is formatted as text automatically.
+      render: text

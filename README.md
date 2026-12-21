@@ -224,7 +224,19 @@ numbers are on your machine; the last one, how good they are after `dofit probe`
 the model with dofit's plan, prints predicted vs measured memory and speed, and adds a record to
 the file: the processor, graphics card, RAM size, system, dofit version, speeds and settings.
 Your home folder is written as `~`, so your user name is not in it; look through the file
-before you share it.
+before you share it. Share it with the [My machine's results](https://github.com/revolte/dofit/issues/new?template=results.yml) form.
+
+## Feedback
+
+Every report helps, even a short one:
+
+- **Something went wrong:** [report a problem](https://github.com/revolte/dofit/issues/new?template=bug.yml).
+- **An idea or a wish:** [suggest it](https://github.com/revolte/dofit/issues/new?template=idea.yml).
+- **A question, or how Dofit works on your computer:** [Discussions](https://github.com/revolte/dofit/discussions).
+
+In the window, the **Feedback** button opens these pages; for a problem it fills in your Dofit
+version, system, RAM, graphics card and processor (no names, paths or files). Nothing is sent
+until you press Submit on GitHub, and Dofit itself never sends anything.
 
 ## Development
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions, thanks and "how do I ..."
+    url: https://github.com/revolte/dofit/discussions
+    about: Ask anything or tell us how Dofit works for you, in Discussions.

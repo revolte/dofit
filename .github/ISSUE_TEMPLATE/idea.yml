@@ -1,0 +1,11 @@
+name: Idea or wish
+description: Something Dofit should do, or do better.
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: What you would like, and what it would help you do.
+    validations:
+      required: true

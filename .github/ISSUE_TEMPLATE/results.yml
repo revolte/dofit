@@ -1,0 +1,29 @@
+name: My machine's results
+description: Share how fast models run on your computer, so Dofit's predictions get better for everyone.
+labels: [results]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! Every machine helps. Run, for example:
+        `dofit bench hf:Qwen/Qwen3-0.6B-GGUF:Q8_0 hf:Qwen/Qwen3-4B-GGUF:Q4_K_M --out my-machine.jsonl`
+        and attach `my-machine.jsonl` below (drag the file into the box).
+  - type: textarea
+    id: machine
+    attributes:
+      label: Your machine
+      placeholder: "Dofit 0.1.24, Linux, 32 GB RAM, AMD Radeon 780M (built in)"
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Results file or numbers
+      description: Attach the .jsonl file, or paste the speeds Dofit printed.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?
+      description: Laptop on battery, other programs running, a model that surprised you ...
