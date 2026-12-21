@@ -30,6 +30,35 @@ print([u['url'] for u in d['urls'] if u['packagetype'] == 'sdist'][0])")
     tar -xzf "$TGZ" -C "$WORK"
 fi
 
+# Patch ggml's thread barrier: it only spins. When Android packs the threads onto fewer cores
+# (hot phone, paused cores), a waiting thread spins on the core the late thread needs, and a
+# reply crawls at 0.1 tok/s for minutes (seen on a Galaxy S24 Ultra). After a few thousand
+# spins the waiting thread now gives its core away. Termux's llama.cpp avoids this with OpenMP.
+python3 - "$SRC/vendor/llama.cpp/ggml/src/ggml-cpu/ggml-cpu.c" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+mark = "dofit: yield in the barrier"
+if mark not in s:
+    old = """    while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
+        ggml_thread_cpu_relax();
+    }
+"""
+    new = """    // %s
+    for (int spins = 0; atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed; spins++) {
+        if (spins < 4096) {
+            ggml_thread_cpu_relax();
+        } else {
+            sched_yield();
+        }
+    }
+""" % mark
+    if s.count(old) != 1:
+        sys.exit("build-engine.sh: ggml's barrier code changed, update the patch")
+    open(p, "w").write(s.replace(old, new))
+    print("patched ggml barrier")
+EOF
+
 
 mkdir -p "$OUT"
 build() {

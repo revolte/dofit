@@ -19,6 +19,7 @@
 //   ERR <text>
 
 #include "llama.h"
+#include "ggml-cpu.h"
 
 #include <algorithm>
 #include <atomic>
@@ -204,6 +205,18 @@ int main(int argc, char ** argv) {
         return 1;
     }
     n_ctx = llama_n_ctx(ctx);
+
+    // One thread pool for the whole chat. Without it (and without OpenMP, which this build
+    // leaves out) ggml starts and stops all its threads for every step of every token: with
+    // 6 threads that halved the speed on a Galaxy S24 Ultra (20 tok/s instead of 40+).
+    // Idle threads spin only briefly (poll 1 instead of 50) before sleeping, so between tokens
+    // they leave the cores to the thread that samples and to the rest of the phone.
+    ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
+    tpp.poll = 1;
+    ggml_threadpool * threadpool = ggml_threadpool_new(&tpp);
+    if (threadpool) {
+        llama_attach_threadpool(ctx, threadpool, threadpool);
+    }
 
     llama_sampler * smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
     if (temp <= 0.0f) {
@@ -450,6 +463,9 @@ int main(int argc, char ** argv) {
     llama_batch_ext_free(batch);
     llama_sampler_free(smpl);
     llama_free(ctx);
+    if (threadpool) {
+        ggml_threadpool_free(threadpool);
+    }
     llama_model_free(model);
     fflush(stdout);
     _exit(0);
