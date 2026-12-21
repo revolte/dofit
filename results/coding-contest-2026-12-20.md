@@ -31,3 +31,17 @@ Qwen3.6-35B-A3B UD-IQ4_NL (+MTP), Qwen3-Coder-30B-A3B-Instruct Q4_K_M, GLM-4.7-F
 Fixed by the loop: dijkstra, moving_median, islands. Made worse: roman_strict (passed alone, failed 3 tries;
 a rerun passed: answers are not fully repeatable). Time: 1671 s for 35 tasks (48 s each, median 10 tests).
 Bug found and fixed after the run: an unmarked example block (a drawn table) was taken as the solution.
+
+## Side by side (2026-12-21): Test & fix 0.1.21 against the fixed version, same settings
+
+Qwen3.6, 16384 context, temperature 0, thinking off, the two versions taking turns task by task, nothing else running.
+
+| 35 tasks | 0.1.21 | fixed (short retries, "a test can be wrong too", keep good tests) |
+|---|---|---|
+| correct by hidden tests | 32 | 34 |
+| said PASSED | 30, all correct | 33, all correct |
+| NOT PASSED but correct | 2 | 1 |
+| seconds per task | 47 | 41 |
+
+Only the fixed version: moving_median, calc. Only 0.1.21: none. The earlier run with 29 correct used the
+window's settings (random sampling, 8192 context, shared with chat), so it did not compare versions.
