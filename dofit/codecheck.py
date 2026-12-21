@@ -103,25 +103,9 @@ Task:
 
 PROGRAM_NOTE = LANGS["python"]["note"]
 
-# Idea A (tests first): the tests are written in their own request, before the code exists, so
-# they do not copy the code's mistakes.
-TESTS_FIRST = """Write the tests for the task below before anyone writes the code. {name}, standard library only.
-Reply with one code block: {test}. {tests_rule} Include every
-example given in the task, then edge cases. Work out each expected value by hand, step by step, from the
-task text. Do not write the solution.
-{program_note}
-Task:
-{task}"""
-
-CODE_FOR_TESTS = """Write {name} code for the task below, using only the standard library, as {sol_desc}.
-These tests were written for it ({test}, {imports}):
-```{fence}
-{tests}
-```
-Reply with one code block: the complete {sol}.
-{program_note}
-Task:
-{task}"""
+# Answers compared for the first attempt: on 48 contest problems 3 answers cut wrong PASSED
+# results from 7 to 2 and raised correct ones from 29 to 32, at about twice the time.
+ANSWERS = 3
 
 PROMPT_USER_TESTS = """Write {name} code for the task below, using only the standard library,
 as {sol_desc}. It must pass these tests ({test}, {imports}):
@@ -453,27 +437,41 @@ def _prompt(template, task, lang, **kw):
     return template.format(task=task, program_note=L["note"], **kw, **{k: v for k, v in L.items() if k not in kw})
 
 
-def _first_tests(task, chat, log, lang="python"):
-    """Idea A: the AI's tests, written alone before the code. None if the answer had none."""
-    log("Writing the tests first ...")
-    answer = chat([{"role": "user", "content": _prompt(TESTS_FIRST, task, lang)}])
-    tests = [b for b in code_blocks(answer, lang) if re.search(LANGS[lang]["count"], b, re.M)]
-    return tests[-1] if tests else None
+def _pick_candidate(task, chat, n, ask, log, lang="python", stop=lambda: False):
+    """n answers (the first like a normal attempt, the others with more variety); every solution
+    is run against every answer's tests, and the one passing the most is kept, with the tests it
+    passes best. Returns the answer text for attempt 1: the kept code and tests, or the first
+    answer as it came when no answer had both blocks. Without a sandbox the question is asked
+    once for all these runs. Running out of context on a later answer keeps the earlier ones."""
+    if ask is not None:
+        said = []
 
-
-def _pick_candidate(task, chat, n, ask, log, lang="python"):
-    """Idea B: n answers (the first like a normal attempt, the others with more variety); every
-    solution is run against every answer's tests, and the one passing the most is kept, with
-    the tests it passes best. Returns (solution, tests) or (None, None)."""
+        def ask(_ask=ask):
+            if not said:
+                said.append(bool(_ask()))
+            return said[0]
+    from .cloud import is_context_error
     msgs = [{"role": "user", "content": _prompt(PROMPT, task, lang)}]
-    cands = []
+    cands, first = [], None
     for i in range(n):
+        if i and stop():
+            break
         log(f"Answer {i + 1} of {n} ...")
-        s, t = split_answer(chat(msgs) if i == 0 else chat(msgs, temperature=0.8), lang)
+        try:
+            text = chat(msgs) if i == 0 else chat(msgs, temperature=0.8)
+        except Exception as e:
+            if i == 0 or not is_context_error(e):
+                raise
+            break
+        if first is None:
+            first = text
+        s, t = split_answer(text, lang)
         if s and t:
             cands.append((s, t))
-    if not cands:
-        return None, None
+    if len(cands) < 2:
+        if cands:
+            return f"```{LANGS[lang]['fence']}\n{cands[0][0]}\n```\n```{LANGS[lang]['fence']}\n{cands[0][1]}\n```"
+        return first
     score = []
     for s, _ in cands:
         rows = []
@@ -485,14 +483,16 @@ def _pick_candidate(task, chat, n, ask, log, lang="python"):
     best = max(range(len(cands)), key=lambda i: (sum(score[i]), score[i][i]))
     tests = max(range(len(cands)), key=lambda j: (score[best][j], j == best))
     log(f"  Kept answer {best + 1}: it passes {sum(score[best]):.1f} of {len(cands)} answers' tests.")
-    return cands[best][0], cands[tests][1]
+    fence = LANGS[lang]["fence"]
+    return f"```{fence}\n{cands[best][0]}\n```\n```{fence}\n{cands[tests][1]}\n```"
 
 
 def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda: False,
-          tests_first=False, candidates=1, lang="python"):
+          candidates=None, lang="python"):
     """The write-test-fix loop. chat(messages) -> answer text. Returns a report dict:
     ok, tries, solution, tests, passed, failed, output, sandbox, tests_by ("you" or "AI"), note.
-    tests_first (idea A) and candidates > 1 (idea B) are ways to make fewer errors.
+    candidates (default ANSWERS) > 1: the first attempt is the best of that many answers, checked against each
+    other's tests (fewer wrong PASSED results; see results/test-and-fix-ideas-2026-12-21.md).
     lang: python, javascript, c or cpp (see LANGS)."""
     L = LANGS[lang]
     if tool_for(lang) is None:
@@ -503,24 +503,26 @@ def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda
     rep = dict(ok=False, tries=0, solution=None, tests=user_tests, passed=0, failed=[], output="",
                sandbox=sandbox_kind(), tests_by="you" if user_tests else "AI", note="", lang=lang)
     first_count = None
-    given = None                       # (solution, tests) found before the loop (idea B)
-    if not user_tests and tests_first:
-        t = _first_tests(task, chat, log, lang)
-        if t:
-            rep["tests"] = t
-            messages = [{"role": "user", "content": _prompt(CODE_FOR_TESTS, task, lang, tests=t)}]
-    elif not user_tests and candidates > 1:
-        given = _pick_candidate(task, chat, candidates, ask, log, lang)
-        if not given[0]:
-            given = None
+    given = None                       # attempt 1 answer picked from several answers
+    candidates = ANSWERS if candidates is None else candidates
+    if not user_tests and candidates > 1:
+        try:
+            given = _pick_candidate(task, chat, candidates, ask, log, lang, stop)
+        except Exception as e:
+            from .cloud import is_context_error
+            if not is_context_error(e):
+                raise
+            log("  Stopped: " + NO_ROOM + ".")
+            rep["note"], rep["tries"] = NO_ROOM, 1
+            return rep
     for attempt in range(1, tries + 1):
         if stop():
             rep["note"] = "stopped"
             break
-        log(f"Attempt {attempt}: asking the AI ..." if not (given and attempt == 1) else "Attempt 1: the kept answer")
+        log(f"Attempt {attempt}: asking the AI ..." if not (given is not None and attempt == 1)
+            else "Attempt 1: the kept answer")
         try:
-            answer = (f"```{L['fence']}\n{given[0]}\n```\n```{L['fence']}\n{given[1]}\n```" if given and attempt == 1
-                      else chat(messages))
+            answer = given if given is not None and attempt == 1 else chat(messages)
         except Exception as e:
             from .cloud import is_context_error
             if not is_context_error(e):
@@ -621,6 +623,9 @@ def main(argv=None):
     ap.add_argument("--tests", metavar="FILE", help="your own tests (test functions with assert, importing from solution)")
     ap.add_argument("--lang", choices=["auto", *LANGS], default="auto",
                     help="language: python, javascript, c or cpp (default: the one the task names, else Python)")
+    ap.add_argument("--answers", type=int, default=ANSWERS,
+                    help="answers compared for the first attempt (default %(default)s; 1 is about twice as "
+                         "fast but more often says PASSED for wrong code)")
     ap.add_argument("--tries", type=int, default=3, help="attempts before giving up (default %(default)s)")
     ap.add_argument("--server", default="http://127.0.0.1:8080/v1",
                     help="OpenAI-compatible server: dofit run (default %(default)s), "
@@ -655,7 +660,7 @@ def main(argv=None):
 
     chat = chat_function("openai", a.server, a.key, a.model)
     try:
-        rep = solve(task, chat, tries=a.tries, user_tests=user_tests, ask=ask, log=lambda m: print(m), lang=lang)
+        rep = solve(task, chat, tries=a.tries, user_tests=user_tests, ask=ask, candidates=a.answers, log=lambda m: print(m), lang=lang)
     except Refused as e:
         sys.exit(str(e))
     except OSError as e:

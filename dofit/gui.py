@@ -517,12 +517,15 @@ class App:
         self.send_btn.pack(fill="x")
         self.halt_btn = ttk.Button(col, text="Stop", command=self.halt, state="disabled")
         self.halt_btn.pack(fill="x", pady=(4, 0))
-        # the message is a coding task: the AI writes Python code and tests, Dofit runs them
+        # the message is a coding task: the AI writes code and tests, Dofit runs them
         self.test_btn = ttk.Button(col, text="Test & fix", command=self.test_fix)
         self.test_btn.pack(fill="x", pady=(4, 0))
         self.lang_var = tk.StringVar(value=self.cfg.get("last", {}).get("code_lang", "Auto"))
         ttk.Combobox(col, textvariable=self.lang_var, state="readonly", width=10,
                      values=["Auto", "Python", "JavaScript", "C", "C++"]).pack(fill="x", pady=(2, 0))
+        # Test & fix compares 3 answers first: fewer wrong PASSED results, about twice the time
+        self.answers_var = tk.BooleanVar(value=self.cfg.get("last", {}).get("code_answers", 3) > 1)
+        ttk.Checkbutton(col, text="3 answers", variable=self.answers_var).pack(anchor="w", pady=(2, 0))
         self.input.pack(side="left", fill="x", expand=True)
         self.input.bind("<Return>", self._enter)
         self.input.tag_configure("placeholder", foreground="#999")
@@ -1128,7 +1131,7 @@ class App:
             return
         task = self.message_text()
         if not task:
-            messagebox.showinfo("Dofit", "Describe the Python code you need in the message box, "
+            messagebox.showinfo("Dofit", "Describe the code you need in the message box, "
                                          "then press Test & fix.")
             self.input.focus_set()
             return
@@ -1159,6 +1162,7 @@ class App:
             b.configure(state="disabled")
         self.halt_btn.configure(state="normal")
         system = self.system_var.get().strip()
+        answers = codecheck.ANSWERS if self.answers_var.get() else 1
 
         def work():
             rep, err = None, None
@@ -1167,7 +1171,7 @@ class App:
                                                stop=lambda: self.stop_answer)
                 rep = codecheck.solve(task, chat, ask=self._ask_unsandboxed,
                                       log=lambda m: self.ui(self.chat_write, m + "\n", "think"),
-                                      stop=lambda: self.stop_answer, lang=lang)
+                                      stop=lambda: self.stop_answer, lang=lang, candidates=answers)
             except Exception as e:
                 err = e
             self.ui(self._test_done, task, rep, err)
@@ -1254,7 +1258,8 @@ class App:
         cfg["last"] = {"tab": "local" if self.is_local() else "cloud", "provider": name,
                        "source": self.source.get(), "file": self.file_var.get().strip(),
                        "port": self.port_var.get().strip(), "system": self.system_var.get(),
-                       "code_lang": self.lang_var.get()}
+                       "code_lang": self.lang_var.get(),
+                       "code_answers": 3 if self.answers_var.get() else 1}
         self.cfg = cfg
         try:
             cloud.save_config(cfg)

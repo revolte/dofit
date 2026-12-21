@@ -15,6 +15,16 @@ def answer(solution, tests=TESTS):
     return f"Here you go.\n```python\n{solution}```\nAnd the tests:\n```python\n{tests}```\n"
 
 
+def setUpModule():
+    # the loop tests below give one answer per attempt; Ideas tests the default of 3 answers
+    global _answers
+    _answers, cc.ANSWERS = cc.ANSWERS, 1
+
+
+def tearDownModule():
+    cc.ANSWERS = _answers
+
+
 def fake_chat(replies):
     seen = []
 
@@ -308,13 +318,6 @@ class Languages(unittest.TestCase):
 
 
 class Ideas(unittest.TestCase):
-    def test_tests_first(self):
-        chat = fake_chat([f"```python\n{TESTS}```", f"```python\n{GOOD}```"])
-        rep = cc.solve("add two numbers", chat, ask=lambda: True, log=lambda *a: None, tests_first=True)
-        self.assertTrue(rep["ok"])
-        self.assertIn("Do not write the solution", chat.seen[0][0])
-        self.assertIn("def test_negative", chat.seen[1][0])          # the code request sees the tests
-
     def test_several_answers_keeps_the_one_most_tests_agree_with(self):
         weak = "from solution import *\ndef test_a():\n    assert add(0, 0) == 0\n"
         replies = [answer(BAD, weak), answer(GOOD), answer(GOOD)]
@@ -325,3 +328,70 @@ class Ideas(unittest.TestCase):
         self.assertTrue(rep["ok"])
         self.assertIn("a + b", rep["solution"])
         self.assertEqual(rep["tries"], 1)
+
+
+class Answers(unittest.TestCase):
+    def test_default_is_three(self):
+        self.assertEqual(_answers, 3)
+
+    def test_default_compares_three_answers(self):
+        weak = "from solution import *\ndef test_a():\n    assert add(0, 0) == 0\n"
+        replies = [answer(BAD, weak), answer(GOOD), answer(GOOD)]
+        temps = []
+
+        def chat(messages, temperature=0):
+            temps.append(temperature)
+            return replies.pop(0)
+        with mock.patch.object(cc, "ANSWERS", 3):
+            rep = cc.solve("add", chat, ask=lambda: True, log=lambda *a: None)
+        self.assertTrue(rep["ok"])
+        self.assertIn("a + b", rep["solution"])
+        self.assertEqual(temps, [0, 0.8, 0.8])
+
+    def test_no_sandbox_asks_once_for_all_runs(self):
+        asked = []
+        replies = [answer(GOOD), answer(GOOD), answer(GOOD)]
+
+        def chat(messages, temperature=0):
+            return replies.pop(0)
+
+        def ask():
+            asked.append(1)
+            return True
+        with mock.patch.object(cc, "sandbox_kind", return_value=None), \
+             mock.patch.object(cc, "_bwrap_cmd", side_effect=AssertionError("no sandbox")):
+            rep = cc.solve("add", chat, ask=ask, log=lambda *a: None, candidates=3)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(len(asked), 2)          # once for the 9 comparison runs, once for attempt 1
+
+    def test_full_context_on_a_later_answer_keeps_the_first(self):
+        from dofit import cloud
+        replies = [answer(GOOD)]
+
+        def chat(messages, temperature=0):
+            if replies:
+                return replies.pop(0)
+            raise cloud.CloudError("the request exceeds the available context size")
+        rep = cc.solve("add", chat, ask=lambda: True, log=lambda *a: None, candidates=3)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["tries"], 1)
+
+    def test_first_answer_without_tests_is_still_used(self):
+        replies = [f"```python\n{GOOD}```", f"```python\n{GOOD}```", f"```python\n{GOOD}```", answer(GOOD)]
+        seen = []
+
+        def chat(messages, temperature=0):
+            seen.append(messages[-1]["content"])
+            return replies.pop(0)
+        rep = cc.solve("add", chat, ask=lambda: True, log=lambda *a: None, candidates=3)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["tries"], 2)
+        self.assertIn("did not contain the tests", seen[-1])
+
+    def test_cli_answers_option(self):
+        with mock.patch.object(cc, "solve", return_value=dict(ok=True, tries=1, solution="x", tests="t",
+                                                            tests_by="AI", output="", passed=3, failed=[],
+                                                            sandbox="bwrap", note="", lang="python")) as m, \
+             mock.patch("sys.stdout"):
+            cc.main(["add two numbers", "--answers", "1"])
+        self.assertEqual(m.call_args.kwargs["candidates"], 1)
