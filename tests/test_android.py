@@ -199,8 +199,8 @@ class PhonePlans(unittest.TestCase):
 class Run(unittest.TestCase):
     def test_killed_by_android(self):
         phone, pc = hardware.manual(8, phone=True), hardware.manual(8)
-        self.assertTrue(run.killed_by_android(-signal.SIGKILL, phone))
-        self.assertFalse(run.killed_by_android(-signal.SIGKILL, pc))
+        self.assertTrue(run.killed_by_android(-getattr(signal, "SIGKILL", 9), phone))
+        self.assertFalse(run.killed_by_android(-getattr(signal, "SIGKILL", 9), pc))
         self.assertFalse(run.killed_by_android(1, phone))
 
     def test_install_hint(self):
