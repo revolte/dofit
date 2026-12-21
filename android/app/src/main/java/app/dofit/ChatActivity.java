@@ -175,6 +175,8 @@ public class ChatActivity extends Activity implements Engine.Listener {
             public void run() {
                 if (replyView != null && replyRaw.length() == 0) {
                     replyView.setText(s.stopped ? "(stopped)" : "(no answer)");
+                } else if (replyView != null) {
+                    addCopyButtons(Engine.visibleReply(replyRaw.toString()));
                 }
                 replyView = null;
                 if (s.genTokens >= 16 && !s.stopped && s.genTokS > 0) {
@@ -384,6 +386,46 @@ public class ChatActivity extends Activity implements Engine.Listener {
             p.setColor(color);
             c.drawRect(left, top, right, bottom, p);
             p.setColor(old);
+        }
+    }
+
+    /** Under a finished reply: a button for each code block that puts the code on the clipboard. */
+    private void addCopyButtons(String reply) {
+        final List<Markdown.Part> blocks = Markdown.codeBlocks(reply);
+        if (blocks.isEmpty()) {
+            return;
+        }
+        LinearLayout row = Ui.row(this);
+        row.setPadding(0, 0, 0, Ui.dp(this, 4));
+        for (int i = 0; i < blocks.size(); i++) {
+            final Markdown.Part p = blocks.get(i);
+            final android.widget.Button b = Ui.button(this, Markdown.copyLabel(p, i, blocks.size()), false, null);
+            b.setTextSize(13);
+            b.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    copy(p.text);
+                    b.setText("Copied");
+                    ui.postDelayed(new Runnable() {
+                        public void run() {
+                            b.setText(Markdown.copyLabel(p, blocks.indexOf(p), blocks.size()));
+                        }
+                    }, 2000);
+                }
+            });
+            row.addView(b);
+        }
+        android.widget.HorizontalScrollView sc = new android.widget.HorizontalScrollView(this);
+        sc.setHorizontalScrollBarEnabled(false);
+        sc.addView(row);
+        messages.addView(sc);
+        scrollDown();
+    }
+
+    private void copy(String text) {
+        android.content.ClipboardManager cm =
+                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("code", text));
         }
     }
 

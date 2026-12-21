@@ -63,6 +63,23 @@ final class Markdown {
         return out;
     }
 
+    /** The code blocks of a reply that have something in them, for the Copy buttons. */
+    static List<Part> codeBlocks(String s) {
+        List<Part> out = new ArrayList<Part>();
+        for (Part p : parse(s)) {
+            if (p.kind == CODE_BLOCK && !p.text.trim().isEmpty()) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
+    /** The label of a Copy button: "Copy code", or "Copy python code 2" when there are several. */
+    static String copyLabel(Part p, int index, int count) {
+        String what = p.lang.isEmpty() ? "code" : p.lang + " code";
+        return "Copy " + what + (count > 1 ? " " + (index + 1) : "");
+    }
+
     private static void inline(String s, List<Part> out) {
         if (s.isEmpty()) {
             return;

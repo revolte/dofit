@@ -276,6 +276,10 @@ public class Tests {
         List<Markdown.Part> plain = Markdown.parse("2 * 3 = 6, and a*b");
         check(plain.size() == 1 && plain.get(0).kind == Markdown.TEXT, "markdown plain text untouched");
         check(Markdown.parse("```\n```").get(0).text.isEmpty(), "markdown empty code block");
+        List<Markdown.Part> blocks = Markdown.codeBlocks("a\n```python\nx = 1\n```\nb\n```\n```\n```sh\nls\n```");
+        check(blocks.size() == 2 && blocks.get(1).text.equals("ls"), "copy buttons only for code blocks with code");
+        check(Markdown.copyLabel(blocks.get(0), 0, 2).equals("Copy python code 1")
+                && Markdown.copyLabel(Markdown.parse("```\nx\n```").get(0), 0, 1).equals("Copy code"), "copy button labels");
     }
 
     static void engine(String tiny, List<String> prefix) throws Exception {
