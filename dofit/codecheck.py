@@ -1,8 +1,9 @@
-"""Write, test, fix: the AI writes Python code and tests, Dofit runs the tests, and sends the
+"""Write, test, fix: the AI writes code (Python, JavaScript, C or C++) and tests, Dofit runs the tests, and sends the
 failures back so the AI can correct its code. Used by `dofit code` and the window's
 "Test & fix" button.
 
-  dofit code "a function that parses durations like 1h30m" [--tests my_tests.py] [--tries 3]
+  dofit code "a function that parses durations like 1h30m" [--lang auto|python|javascript|c|cpp]
+             [--tests my_tests.py] [--tries 3]
              [--server http://127.0.0.1:8080/v1] [--model NAME] [--out solution.py] [--yes]
 
 Why: local models write plausible code that is often subtly wrong (a coding contest on an
@@ -27,23 +28,107 @@ TIMEOUT = 30            # seconds for one test run
 MEMORY_MB = 2000        # address space limit where the system supports it
 OUTPUT_TAIL = 3000      # characters of test output sent back to the AI
 
-PROMPT = """Write Python 3 code for the task below, using only the standard library.
-Reply with exactly two code blocks and nothing between them that is not explanation:
-1. ```python  the solution, a module named solution.py
-2. ```python  the tests, a module named test_solution.py: start with `from solution import *`,
-   then several functions named test_... that use plain assert statements, covering normal
-   cases and edge cases. Make each assert check one exact expected value.
+# Languages: Python, JavaScript (Node.js), C and C++. For Python the prompts are exactly the
+# ones measured in results/coding-contest-2026-12-20.md.
+LANGS = {
+    "python": dict(
+        name="Python 3", fence="python", sol="solution.py", test="test_solution.py", comment="#",
+        fences=("", "python", "py", "python3"), tool=None,
+        sol_desc="a module named solution.py",
+        test_desc="a module named test_solution.py: start with `from solution import *`,\n"
+                  "   then several functions named test_... that use plain assert statements, covering normal\n"
+                  "   cases and edge cases. Make each assert check one exact expected value.",
+        tests_rule="Start with `from solution import *`, then several functions\nnamed test_... with plain "
+                   "assert statements, each checking one exact expected value.",
+        imports="they import from solution",
+        note="""If the task is a whole program (it reads input and prints output), put the work in a function
+the tests can call, for example solve(text) -> str, and run the program only under
+`if __name__ == "__main__":`.
+""",
+        test_line=r"^\s*(from\s+solution\s+import|import\s+solution)|^\s*def\s+test",
+        count=r"^\s*def\s+test\w*\s*\("),
+    "javascript": dict(
+        name="JavaScript (Node.js)", fence="javascript", sol="solution.js", test="test_solution.js", comment="//",
+        fences=("", "javascript", "js", "node", "cjs", "mjs"), tool=("node",),
+        sol_desc="solution.js, exporting its functions with module.exports = { ... }",
+        test_desc="test_solution.js: start with `const assert = require('assert');` and\n"
+                  "   `const { ... } = require('./solution');`, then several tests written as\n"
+                  "   test('what it checks', () => { assert.strictEqual(actual, expected); });  (test() is given:\n"
+                  "   do not define it; use assert.deepStrictEqual for arrays and objects), covering normal cases and edge cases.\n"
+                  "   Make each assert check one exact expected value.",
+        tests_rule="Start with `const assert = require('assert');` and `const { ... } = require('./solution');`,\n"
+                   "then several tests written as test('what it checks', () => { ... }); (test() is given: do not\ndefine it) with "
+                   "assert.strictEqual / assert.deepStrictEqual, each checking one exact expected value.",
+        imports="they require ./solution",
+        note="""Use only Node's built-in modules. If the task is a whole program (it reads input and prints output), put
+the work in a function the tests can call, for example solve(text) -> string, and run the program only
+under `if (require.main === module)`.
+""",
+        test_line=r"require\(\s*['\"]\./solution|from\s+['\"]\./solution|^\s*(test|it)\s*\(",
+        count=r"^\s*(?:test|it)\s*\(\s*['\"`]"),
+    "c": dict(
+        name="C (C17)", fence="c", sol="solution.c", test="test_solution.c", comment="//",
+        fences=("", "c", "h"), tool=("gcc", "cc"),
+        sol_desc="solution.c (if it needs main(), put main inside #ifndef DOFIT_TEST ... #endif)",
+        test_desc="test_solution.c: start with `#include \"solution.c\"` and `#include <assert.h>`,\n"
+                  "   then several functions void test_what_it_checks(void) that use assert(...), covering normal\n"
+                  "   cases and edge cases, and no main() (Dofit adds one). Make each assert check one exact\n"
+                  "   expected value.",
+        tests_rule="Start with `#include \"solution.c\"` and `#include <assert.h>`, then several functions\n"
+                   "void test_what_it_checks(void) using assert(...), each checking one exact expected value,\n"
+                   "and no main() (Dofit adds one).",
+        imports="they #include \"solution.c\"",
+        note="""If the task is a whole program (it reads input and prints output), put the work in functions the tests
+can call, and put main() inside #ifndef DOFIT_TEST ... #endif.
+""",
+        test_line=r"#\s*include\s*\"solution\.c\"|^\s*(static\s+)?void\s+test_\w+\s*\(",
+        count=r"^\s*(?:static\s+)?void\s+test_\w+\s*\(\s*(?:void)?\s*\)"),
+}
+LANGS["cpp"] = dict(LANGS["c"], name="C++ (C++20)", fence="cpp", sol="solution.cpp", test="test_solution.cpp",
+                    fences=("", "cpp", "c++", "cc", "cxx", "hpp"), tool=("g++", "c++"),
+                    sol_desc="solution.cpp (if it needs main(), put main inside #ifndef DOFIT_TEST ... #endif)",
+                    test_desc=LANGS["c"]["test_desc"].replace("solution.c", "solution.cpp").replace("test_solution.c", "test_solution.cpp"),
+                    tests_rule=LANGS["c"]["tests_rule"].replace("solution.c", "solution.cpp"),
+                    imports="they #include \"solution.cpp\"",
+                    test_line=r"#\s*include\s*\"solution\.cpp\"|^\s*(static\s+)?void\s+test_\w+\s*\(")
+LANG_NAMES = {"python": "Python", "javascript": "JavaScript", "c": "C", "cpp": "C++"}
 
+PROMPT = """Write {name} code for the task below, using only the standard library.
+Reply with exactly two code blocks and nothing between them that is not explanation:
+1. ```{fence}  the solution, {sol_desc}
+2. ```{fence}  the tests, {test_desc}
+{program_note}
 Task:
 {task}"""
 
-PROMPT_USER_TESTS = """Write Python 3 code for the task below, using only the standard library,
-as a module named solution.py. It must pass these tests (test_solution.py, they import from
-solution):
-```python
+PROGRAM_NOTE = LANGS["python"]["note"]
+
+# Idea A (tests first): the tests are written in their own request, before the code exists, so
+# they do not copy the code's mistakes.
+TESTS_FIRST = """Write the tests for the task below before anyone writes the code. {name}, standard library only.
+Reply with one code block: {test}. {tests_rule} Include every
+example given in the task, then edge cases. Work out each expected value by hand, step by step, from the
+task text. Do not write the solution.
+{program_note}
+Task:
+{task}"""
+
+CODE_FOR_TESTS = """Write {name} code for the task below, using only the standard library, as {sol_desc}.
+These tests were written for it ({test}, {imports}):
+```{fence}
 {tests}
 ```
-Reply with one code block: the complete solution.py.
+Reply with one code block: the complete {sol}.
+{program_note}
+Task:
+{task}"""
+
+PROMPT_USER_TESTS = """Write {name} code for the task below, using only the standard library,
+as {sol_desc}. It must pass these tests ({test}, {imports}):
+```{fence}
+{tests}
+```
+Reply with one code block: the complete {sol}.
 
 Task:
 {task}"""
@@ -88,6 +173,110 @@ print(json.dumps({"passed": passed, "failed": failed}))
 '''
 
 
+# JavaScript: test() collects the tests, then they run one by one (async ones too).
+JS_HARNESS = r'''
+const tests = [];
+global.test = global.it = (name, fn) => tests.push([String(name), fn]);
+global.describe = (name, fn) => fn();
+(async () => {
+  const lines = [], failed = [];
+  let passed = 0;
+  try {
+    require("./test_solution.js");
+  } catch (e) {
+    console.log("ERROR while loading solution.js / test_solution.js:\n" +
+                String((e && e.stack) || e).split("\n").slice(0, 6).join("\n"));
+    console.log(JSON.stringify({passed: 0, failed: ["loading the modules"]}));
+    return;
+  }
+  for (const [name, fn] of tests) {
+    try { await fn(); passed++; }
+    catch (e) {
+      failed.push(name);
+      const at = String((e && e.stack) || "").split("\n").find(l => l.includes("test_solution")) || "";
+      lines.push(`FAILED ${name}: ${String((e && e.message) || e).split("\n").slice(0, 8).join(" ")}  ${at.trim()}`);
+    }
+  }
+  if (!tests.length) passed = 1;          // top-level asserts only, and they passed
+  console.log(lines.join("\n"));
+  console.log(JSON.stringify({passed, failed}));
+})();
+'''
+
+# C and C++: a main() that runs one test by name is added; each test runs in its own process,
+# so a crash or a failed assert() stops only that test. Undefined behaviour (overflow, bad
+# shifts, ...) is caught by -fsanitize=undefined.
+C_DRIVER = r'''
+import json, re, subprocess, sys
+CC, EXT, STD = sys.argv[1], sys.argv[2], sys.argv[3]
+src = open("test_solution." + EXT, encoding="utf-8").read()
+names = re.findall(r"^\s*(?:static\s+)?void\s+(test_\w+)\s*\(\s*(?:void)?\s*\)", src, re.M)
+calls = "".join('    if (!strcmp(argv[1], "%s")) { %s(); return 0; }\n' % (n, n) for n in names)
+with open("runner." + EXT, "w") as f:
+    f.write('#include "test_solution.%s"\n#include <string.h>\nint main(int argc, char **argv) {\n'
+            '    if (argc < 2) return 2;\n%s    return 3;\n}\n' % (EXT, calls))
+lines, failed, passed = [], [], 0
+c = subprocess.run([CC, STD, "-DDOFIT_TEST", "-g", "-O1", "-Wall", "-fsanitize=undefined",
+                    "-fno-sanitize-recover=undefined", "runner." + EXT, "-o", "t", "-lm"],
+                   capture_output=True, text=True)
+if c.returncode:
+    failed.append("compiling")
+    lines.append("ERROR while compiling solution." + EXT + " / test_solution." + EXT + ":\n" +
+                 "\n".join(l for l in c.stderr.splitlines() if "error" in l or "^" in l or "|" in l)[:2500])
+elif not names:
+    failed.append("no tests")
+    lines.append("No test functions found: write functions like void test_something(void).")
+for n in ([] if failed else names):
+    try:
+        r = subprocess.run(["./t", n], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            passed += 1
+            continue
+        why = (r.stderr.strip().splitlines() or ["exit code %d" % r.returncode])[-1]
+        if r.returncode < 0:
+            why = {-6: "assert failed or abort()", -11: "crashed (segmentation fault: bad pointer or array index)",
+                   -8: "crashed (arithmetic error, e.g. division by zero)"}.get(r.returncode, "killed by signal %d" % -r.returncode)
+            err = [l for l in r.stderr.splitlines() if "ssert" in l or "runtime error" in l]
+            why = err[-1] if err else why
+    except subprocess.TimeoutExpired:
+        why = "stopped after 10 s (endless loop?)"
+    failed.append(n)
+    lines.append("FAILED %s: %s" % (n, why))
+print("\n".join(lines))
+print(json.dumps({"passed": passed, "failed": failed}))
+'''
+
+
+def tool_for(lang):
+    """The program a language needs (node, gcc, g++), or None when it is missing."""
+    tools = LANGS[lang]["tool"]
+    if not tools:
+        return _python()
+    for t in tools:
+        exe = shutil.which(t)
+        if exe:
+            return os.path.realpath(exe)
+    return None
+
+
+def missing_tool_message(lang):
+    need = {"javascript": "Node.js (https://nodejs.org)", "c": "a C compiler (gcc: sudo apt install gcc)",
+            "cpp": "a C++ compiler (g++: sudo apt install g++)"}[lang]
+    return f"{LANG_NAMES[lang]} needs {need}, which is not installed on this PC."
+
+
+def guess_language(task):
+    """The language a task asks for (\"in JavaScript\", \"C++ function\" ...); Python when none is named."""
+    t = " " + task.lower() + " "
+    if re.search(r"c\+\+|\bcpp\b", t):
+        return "cpp"
+    if re.search(r"javascript|node\.?js|\bjs\b", t):
+        return "javascript"
+    if re.search(r"(\bin|\busing|\bwith|\bfor)\s+c\b(?![#+])|\bc\s+(function|program|code|language)\b|\bansi c\b", t):
+        return "c"
+    return "python"
+
+
 class Refused(Exception):
     """The user did not allow running the code without a sandbox."""
 
@@ -115,7 +304,7 @@ def _python():
     return os.path.realpath(sys.executable)
 
 
-def _bwrap_cmd(work, timeout):
+def _bwrap_cmd(work, timeout, argv=None):
     py = _python()
     cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session",
            "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
@@ -124,13 +313,14 @@ def _bwrap_cmd(work, timeout):
             cmd += ["--symlink", os.readlink(d), d]
         elif os.path.isdir(d):
             cmd += ["--ro-bind", d, d]
-    for d in {sys.base_prefix, os.path.dirname(os.path.dirname(py))}:   # Python outside /usr
+    tools = {os.path.dirname(os.path.dirname(a)) for a in (argv or [])[1:] if os.path.isabs(a)}
+    for d in {sys.base_prefix, os.path.dirname(os.path.dirname(py))} | tools:   # Python, node ... outside /usr
         if d and not d.startswith("/usr") and os.path.isdir(d):
             cmd += ["--ro-bind", d, d]
     cmd += ["--bind", work, "/w", "--chdir", "/w", "--setenv", "HOME", "/w"]
     if shutil.which("prlimit"):
         cmd += ["prlimit", f"--as={MEMORY_MB * 2**20}", f"--cpu={timeout}"]
-    return cmd + [py, "-I", "harness.py"]
+    return cmd + (argv or [py, "-I", "harness.py"])
 
 
 def _limits():                       # POSIX without a sandbox: memory and CPU limits
@@ -142,22 +332,47 @@ def _limits():                       # POSIX without a sandbox: memory and CPU l
         pass
 
 
-def run_tests(solution, tests, ask=None, timeout=TIMEOUT):
+def _files_and_argv(solution, tests, lang):
+    """The files to write and the command that runs the tests (inside the work folder)."""
+    L = LANGS[lang]
+    files = {L["sol"]: solution}
+    if lang == "python":
+        if not re.search(r"^\s*(from\s+solution\s+import|import\s+solution)", tests, re.M):
+            tests = "from solution import *\n" + tests
+        files.update({"test_solution.py": tests, "harness.py": HARNESS})
+        return files, [_python(), "-I", "harness.py"]
+    tool = tool_for(lang)
+    files[L["test"]] = tests
+    if lang == "javascript":
+        # a test() / it() / describe() the AI wrote itself would replace Dofit's and could hide failures
+        files[L["test"]] = re.sub(r"\b(function\s+|(?:const|let|var)\s+)(test|it|describe)\b(?=\s*[=(])",
+                                  r"\1__own_\2", tests)
+        files["harness.js"] = JS_HARNESS
+        return files, [tool, "harness.js"]
+    if not re.search(r'#\s*include\s*"solution\.', tests):
+        files[L["test"]] = f'#include "{L["sol"]}"\n' + tests
+    files["driver.py"] = C_DRIVER
+    ext = L["sol"].rsplit(".", 1)[1]
+    return files, [_python(), "-I", "driver.py", tool, ext, "-std=c17" if lang == "c" else "-std=c++20"]
+
+
+def run_tests(solution, tests, ask=None, timeout=TIMEOUT, lang="python"):
     """Run tests against solution. Returns dict(passed, failed: [names], output, sandbox).
     Without a sandbox, ask() must return True first, else Refused is raised."""
+    if tool_for(lang) is None:
+        raise Refused(missing_tool_message(lang))
     kind = sandbox_kind()
     if kind is None and not (ask and ask()):
         raise Refused("not run: no sandbox on this system and running was not allowed")
-    if not re.search(r"^\s*(from\s+solution\s+import|import\s+solution)", tests, re.M):
-        tests = "from solution import *\n" + tests
+    files, argv = _files_and_argv(solution, tests, lang)
     with tempfile.TemporaryDirectory(prefix="dofit-code-") as work:
-        for name, text in (("solution.py", solution), ("test_solution.py", tests), ("harness.py", HARNESS)):
+        for name, text in files.items():
             with open(os.path.join(work, name), "w", encoding="utf-8") as f:
                 f.write(text)
         if kind == "bwrap":
-            cmd, opts = _bwrap_cmd(work, timeout), {}
+            cmd, opts = _bwrap_cmd(work, timeout, argv), {}
         else:
-            cmd = [_python(), "-I", "harness.py"]
+            cmd = argv
             env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
             opts = dict(cwd=work, env=env)
             if os.name == "posix":
@@ -174,6 +389,10 @@ def run_tests(solution, tests, ask=None, timeout=TIMEOUT):
         summary = json.loads(lines[-1])
         body = "\n".join(lines[:-1]).strip()
     except (IndexError, ValueError):
+        if not out and (p.returncode < 0 or p.returncode > 128):    # killed: CPU time or memory limit
+            return dict(passed=0, failed=["timeout"], sandbox=kind,
+                        output=f"Stopped: the code ran longer than {timeout} s or used more than {MEMORY_MB} MB "
+                               "(endless loop?).")
         summary, body = {"passed": 0, "failed": ["crash"]}, out or "the test run crashed without output"
     if "MemoryError" in body or "Cannot allocate memory" in body:
         body += f"\n(memory limit: {MEMORY_MB} MB)"
@@ -181,67 +400,127 @@ def run_tests(solution, tests, ask=None, timeout=TIMEOUT):
                 output=body or "all tests passed")
 
 
-def code_blocks(text):
-    """Python code blocks of an answer: blocks marked as another language (```text, ```bash ...)
-    and blocks that are not valid Python (a table drawn as an example) are left out."""
+def code_blocks(text, lang="python"):
+    """Code blocks of an answer in this language: blocks marked as another language (```text,
+    ```bash ...) are left out, and for Python also unmarked blocks that are not valid Python
+    (a table drawn as an example)."""
     out = []
-    for lang, body in re.findall(r"```[ \t]*([\w+-]*)[^\n]*\n(.*?)```", text, re.S):
-        if lang.lower() not in ("", "python", "py", "python3"):
+    for mark, body in re.findall(r"```[ \t]*([\w+#-]*)[^\n]*\n(.*?)```", text, re.S):
+        if mark.lower() not in LANGS[lang]["fences"]:
             continue
         body = body.strip("\n")
-        try:
-            compile(body, "<answer>", "exec")
-        except (SyntaxError, ValueError):
-            if lang == "":           # unmarked and not Python: an example, not code
-                continue
+        if lang == "python":
+            try:
+                compile(body, "<answer>", "exec")
+            except (SyntaxError, ValueError):
+                if mark == "":           # unmarked and not Python: an example, not code
+                    continue
         out.append(body)
     return out
 
 
-def split_answer(text):
+def split_answer(text, lang="python"):
     """(solution, tests) from an answer with two code blocks; tests is None if missing."""
-    blocks = [b for b in code_blocks(text) if b.strip()]
+    blocks = [b for b in code_blocks(text, lang) if b.strip()]
     if not blocks:
         return None, None
-    tests = [b for b in blocks if re.search(r"^\s*(from\s+solution\s+import|import\s+solution)", b, re.M)
-             or re.search(r"^\s*def\s+test", b, re.M)]
+    tests = [b for b in blocks if re.search(LANGS[lang]["test_line"], b, re.M)]
     rest = [b for b in blocks if b not in tests]
     solution = max(rest, key=len) if rest else (blocks[0] if len(blocks) > 1 else blocks[0])
     return solution, (tests[-1] if tests and tests[-1] is not solution else None)
 
 
-def _replaces_badly(old, new):
+def _replaces_badly(old, new, lang="python"):
     """New tests that are not valid Python, or keep less than half of the test functions
     (the AI sent only the changed ones), while the old ones are valid."""
     def ok(code):
+        if lang != "python":
+            return True
         try:
             compile(code, "test_solution.py", "exec")
             return True
         except (SyntaxError, ValueError):
             return False
-    return ok(old) and (not ok(new) or count_tests(new) * 2 < count_tests(old))
+    return ok(old) and (not ok(new) or count_tests(new, lang) * 2 < count_tests(old, lang))
 
 
-def count_tests(tests):
-    return len(re.findall(r"^\s*def\s+test\w*\s*\(", tests or "", re.M)) or (1 if "assert" in (tests or "") else 0)
+def count_tests(tests, lang="python"):
+    return len(re.findall(LANGS[lang]["count"], tests or "", re.M)) or (1 if "assert" in (tests or "") else 0)
 
 
-def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda: False):
+def _prompt(template, task, lang, **kw):
+    L = LANGS[lang]
+    return template.format(task=task, program_note=L["note"], **kw, **{k: v for k, v in L.items() if k not in kw})
+
+
+def _first_tests(task, chat, log, lang="python"):
+    """Idea A: the AI's tests, written alone before the code. None if the answer had none."""
+    log("Writing the tests first ...")
+    answer = chat([{"role": "user", "content": _prompt(TESTS_FIRST, task, lang)}])
+    tests = [b for b in code_blocks(answer, lang) if re.search(LANGS[lang]["count"], b, re.M)]
+    return tests[-1] if tests else None
+
+
+def _pick_candidate(task, chat, n, ask, log, lang="python"):
+    """Idea B: n answers (the first like a normal attempt, the others with more variety); every
+    solution is run against every answer's tests, and the one passing the most is kept, with
+    the tests it passes best. Returns (solution, tests) or (None, None)."""
+    msgs = [{"role": "user", "content": _prompt(PROMPT, task, lang)}]
+    cands = []
+    for i in range(n):
+        log(f"Answer {i + 1} of {n} ...")
+        s, t = split_answer(chat(msgs) if i == 0 else chat(msgs, temperature=0.8), lang)
+        if s and t:
+            cands.append((s, t))
+    if not cands:
+        return None, None
+    score = []
+    for s, _ in cands:
+        rows = []
+        for _, t in cands:
+            r = run_tests(s, t, ask=ask, lang=lang)
+            total = r["passed"] + len(r["failed"])
+            rows.append(r["passed"] / total if total else 0)
+        score.append(rows)
+    best = max(range(len(cands)), key=lambda i: (sum(score[i]), score[i][i]))
+    tests = max(range(len(cands)), key=lambda j: (score[best][j], j == best))
+    log(f"  Kept answer {best + 1}: it passes {sum(score[best]):.1f} of {len(cands)} answers' tests.")
+    return cands[best][0], cands[tests][1]
+
+
+def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda: False,
+          tests_first=False, candidates=1, lang="python"):
     """The write-test-fix loop. chat(messages) -> answer text. Returns a report dict:
-    ok, tries, solution, tests, passed, failed, output, sandbox, tests_by ("you" or "AI"), note."""
-    messages = [{"role": "user", "content": PROMPT_USER_TESTS.format(task=task, tests=user_tests)
-                 if user_tests else PROMPT.format(task=task)}]
+    ok, tries, solution, tests, passed, failed, output, sandbox, tests_by ("you" or "AI"), note.
+    tests_first (idea A) and candidates > 1 (idea B) are ways to make fewer errors.
+    lang: python, javascript, c or cpp (see LANGS)."""
+    L = LANGS[lang]
+    if tool_for(lang) is None:
+        raise Refused(missing_tool_message(lang))
+    messages = [{"role": "user", "content": _prompt(PROMPT_USER_TESTS, task, lang, tests=user_tests)
+                 if user_tests else _prompt(PROMPT, task, lang)}]
     what = "the solution in one code block" if user_tests else "both code blocks"
     rep = dict(ok=False, tries=0, solution=None, tests=user_tests, passed=0, failed=[], output="",
-               sandbox=sandbox_kind(), tests_by="you" if user_tests else "AI", note="")
+               sandbox=sandbox_kind(), tests_by="you" if user_tests else "AI", note="", lang=lang)
     first_count = None
+    given = None                       # (solution, tests) found before the loop (idea B)
+    if not user_tests and tests_first:
+        t = _first_tests(task, chat, log, lang)
+        if t:
+            rep["tests"] = t
+            messages = [{"role": "user", "content": _prompt(CODE_FOR_TESTS, task, lang, tests=t)}]
+    elif not user_tests and candidates > 1:
+        given = _pick_candidate(task, chat, candidates, ask, log, lang)
+        if not given[0]:
+            given = None
     for attempt in range(1, tries + 1):
         if stop():
             rep["note"] = "stopped"
             break
-        log(f"Attempt {attempt}: asking the AI ...")
+        log(f"Attempt {attempt}: asking the AI ..." if not (given and attempt == 1) else "Attempt 1: the kept answer")
         try:
-            answer = chat(messages)
+            answer = (f"```{L['fence']}\n{given[0]}\n```\n```{L['fence']}\n{given[1]}\n```" if given and attempt == 1
+                      else chat(messages))
         except Exception as e:
             from .cloud import is_context_error
             if not is_context_error(e):
@@ -249,15 +528,15 @@ def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda
             log("  Stopped: " + NO_ROOM + ".")
             rep["note"], rep["tries"] = NO_ROOM, attempt
             break
-        solution, tests = split_answer(answer)
+        solution, tests = split_answer(answer, lang)
         if user_tests:
             tests = user_tests
             if solution is None:
-                blocks = code_blocks(answer)
+                blocks = code_blocks(answer, lang)
                 solution = max(blocks, key=len) if blocks else None
         elif tests is None and rep["tests"]:
             tests = rep["tests"]                       # the AI only resent the solution
-        elif rep["tests"] and tests and _replaces_badly(rep["tests"], tests):
+        elif rep["tests"] and tests and _replaces_badly(rep["tests"], tests, lang):
             log("  The AI's new tests were broken or only a part of the file: keeping the previous tests.")
             tests = rep["tests"]
         rep.update(tries=attempt, solution=solution or rep["solution"], tests=tests or rep["tests"])
@@ -270,10 +549,10 @@ def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda
             log("  " + msg)
             messages = messages[:1] + [{"role": "user", "content": f"{msg} Reply again with {what}."}]
             continue
-        n = count_tests(tests)
+        n = count_tests(tests, lang)
         if first_count is None:
             first_count = n
-        r = run_tests(solution, tests, ask=ask)
+        r = run_tests(solution, tests, ask=ask, lang=lang)
         rep.update(passed=r["passed"], failed=r["failed"], output=r["output"], sandbox=r["sandbox"])
         if not r["failed"]:
             rep["ok"] = True
@@ -283,22 +562,24 @@ def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda
                                f"the AI removed tests while fixing ({first_count} -> {n})")
             break
         log(f"  {r['passed']} passed, {len(r['failed'])} failed: {', '.join(r['failed'][:5])}")
-        code = f"```python\n# solution.py\n{solution}\n```\n" + ("" if user_tests else f"```python\n# test_solution.py\n{tests}\n```\n")
+        f, c = L["fence"], L["comment"]
+        code = (f"```{f}\n{c} {L['sol']}\n{solution}\n```\n"
+                + ("" if user_tests else f"```{f}\n{c} {L['test']}\n{tests}\n```\n"))
         messages = [{"role": "user", "content": FIX.format(task_part=messages[0]["content"] + "\n\n", code=code,
                                                             output=r["output"][-OUTPUT_TAIL:], what=what)}]
     return rep
 
 
-def chat_function(kind, base, key, model, system="", stop=None, think=False):
+def chat_function(kind, base, key, model, system="", stop=None, think=False, temperature=0):
     """chat(messages) -> text, through the same connection code as the chat window.
     On a local server thinking is switched off (think=False): measured on 35 tasks with Qwen3.6,
     Test & fix without thinking got 32 right at ~48 s per task, while thinking took minutes per
     attempt and filled an 8k context before any code was written. chat.no_room is True after an
     answer that was only thinking."""
     from . import cloud
-    extra = {"chat_template_kwargs": {"enable_thinking": bool(think)}}
-
-    def chat(messages):
+    def chat(messages, temperature=temperature):
+        # local servers only: thinking off, and the temperature all measurements used (0)
+        extra = {"chat_template_kwargs": {"enable_thinking": bool(think)}, "temperature": temperature}
         text, thought, info = [], 0, {}
         for what, t in cloud.stream_chat(kind, base, key, model, messages, system, stop=stop,
                                          extra=extra, info=info):
@@ -338,6 +619,8 @@ def main(argv=None):
     ap.add_argument("task", nargs="?", help="what the code should do (or use --task-file)")
     ap.add_argument("--task-file", help="read the task from this file")
     ap.add_argument("--tests", metavar="FILE", help="your own tests (test functions with assert, importing from solution)")
+    ap.add_argument("--lang", choices=["auto", *LANGS], default="auto",
+                    help="language: python, javascript, c or cpp (default: the one the task names, else Python)")
     ap.add_argument("--tries", type=int, default=3, help="attempts before giving up (default %(default)s)")
     ap.add_argument("--server", default="http://127.0.0.1:8080/v1",
                     help="OpenAI-compatible server: dofit run (default %(default)s), "
@@ -351,6 +634,14 @@ def main(argv=None):
     if not task:
         ap.error("give a task, e.g. dofit code \"a function that ...\"")
     user_tests = open(a.tests, encoding="utf-8").read() if a.tests else None
+    lang = guess_language(task) if a.lang == "auto" else a.lang
+    if a.lang == "auto" and a.tests:
+        lang = {".js": "javascript", ".mjs": "javascript", ".c": "c", ".cpp": "cpp", ".cc": "cpp"}.get(
+            os.path.splitext(a.tests)[1].lower(), lang)
+    if tool_for(lang) is None:
+        sys.exit(missing_tool_message(lang))
+    if lang != "python":
+        print(f"Language: {LANG_NAMES[lang]}")
     if sandbox_kind() is None:
         print("Note: no sandbox on this system (only Linux with bubblewrap has one). The AI's code would run\n"
               "      as you, with access to your files and the network, in a temporary folder.")
@@ -364,15 +655,16 @@ def main(argv=None):
 
     chat = chat_function("openai", a.server, a.key, a.model)
     try:
-        rep = solve(task, chat, tries=a.tries, user_tests=user_tests, ask=ask, log=lambda m: print(m))
+        rep = solve(task, chat, tries=a.tries, user_tests=user_tests, ask=ask, log=lambda m: print(m), lang=lang)
     except Refused as e:
         sys.exit(str(e))
     except OSError as e:
         sys.exit(f"Could not reach the AI at {a.server}: {e}. Start one with `dofit run MODEL`, or use --server.")
+    L = LANGS[lang]
     if rep["solution"]:
-        print("\n# solution.py\n" + rep["solution"])
+        print(f"\n{L['comment']} {L['sol']}\n" + rep["solution"])
     if rep["tests"] and rep["tests_by"] == "AI":
-        print("\n# test_solution.py\n" + rep["tests"])
+        print(f"\n{L['comment']} {L['test']}\n" + rep["tests"])
     if not rep["ok"] and rep["output"]:
         print("\n# last test output\n" + rep["output"][-OUTPUT_TAIL:])
     print("\n" + report_text(rep))

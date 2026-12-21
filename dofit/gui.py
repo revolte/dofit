@@ -520,6 +520,9 @@ class App:
         # the message is a coding task: the AI writes Python code and tests, Dofit runs them
         self.test_btn = ttk.Button(col, text="Test & fix", command=self.test_fix)
         self.test_btn.pack(fill="x", pady=(4, 0))
+        self.lang_var = tk.StringVar(value=self.cfg.get("last", {}).get("code_lang", "Auto"))
+        ttk.Combobox(col, textvariable=self.lang_var, state="readonly", width=10,
+                     values=["Auto", "Python", "JavaScript", "C", "C++"]).pack(fill="x", pady=(2, 0))
         self.input.pack(side="left", fill="x", expand=True)
         self.input.bind("<Return>", self._enter)
         self.input.tag_configure("placeholder", foreground="#999")
@@ -1138,13 +1141,19 @@ class App:
             messagebox.showinfo("Dofit", "Choose a model.")
             return
         from . import codecheck
+        choice = self.lang_var.get()
+        lang = (codecheck.guess_language(task) if choice == "Auto" else
+                {v: k for k, v in codecheck.LANG_NAMES.items()}[choice])
+        if codecheck.tool_for(lang) is None:
+            messagebox.showinfo("Dofit", codecheck.missing_tool_message(lang))
+            return
         self.save_settings()
         self.input.delete("1.0", "end")
         if self._hint:
             self._clear_chat()
         self.chat_write("You (Test & fix)\n", "who", "you")
         self.chat_write(task + "\n")
-        self.chat_write(f"{label}, checked by Dofit\n", "who")
+        self.chat_write(f"{label}, checked by Dofit ({codecheck.LANG_NAMES[lang]})\n", "who")
         self.answering, self.stop_answer = True, False
         for b in (self.send_btn, self.test_btn):
             b.configure(state="disabled")
@@ -1158,7 +1167,7 @@ class App:
                                                stop=lambda: self.stop_answer)
                 rep = codecheck.solve(task, chat, ask=self._ask_unsandboxed,
                                       log=lambda m: self.ui(self.chat_write, m + "\n", "think"),
-                                      stop=lambda: self.stop_answer)
+                                      stop=lambda: self.stop_answer, lang=lang)
             except Exception as e:
                 err = e
             self.ui(self._test_done, task, rep, err)
@@ -1168,11 +1177,12 @@ class App:
         from . import codecheck
         if err:
             self.chat_write(f"[{err}]\n", "error")
+        L = codecheck.LANGS[rep.get("lang", "python")] if rep else None
         if rep and rep["solution"]:
-            self.chat_write("\nsolution.py\n", "who")
+            self.chat_write(f"\n{L['sol']}\n", "who")
             self.chat_write(rep["solution"].rstrip() + "\n")
             if rep["tests"] and rep["tests_by"] == "AI":
-                self.chat_write("\ntest_solution.py (written by the AI)\n", "who")
+                self.chat_write(f"\n{L['test']} (written by the AI)\n", "who")
                 self.chat_write(rep["tests"].rstrip() + "\n")
             if not rep["ok"] and rep["output"]:
                 self.chat_write("\nLast test run\n", "who")
@@ -1181,7 +1191,7 @@ class App:
             self.chat_write("\n" + codecheck.report_text(rep) + "\n", "ready" if rep["ok"] else "error")
             if rep["solution"]:                     # follow-up questions can refer to it
                 self.history += [{"role": "user", "content": task},
-                                 {"role": "assistant", "content": "```python\n" + rep["solution"] + "\n```"}]
+                                 {"role": "assistant", "content": f"```{L['fence']}\n" + rep["solution"] + "\n```"}]
         self.answering = False
         for b in (self.send_btn, self.test_btn):
             b.configure(state="normal")
@@ -1243,7 +1253,8 @@ class App:
             cfg.setdefault("bases", {})[name] = self.base_var.get().strip()
         cfg["last"] = {"tab": "local" if self.is_local() else "cloud", "provider": name,
                        "source": self.source.get(), "file": self.file_var.get().strip(),
-                       "port": self.port_var.get().strip(), "system": self.system_var.get()}
+                       "port": self.port_var.get().strip(), "system": self.system_var.get(),
+                       "code_lang": self.lang_var.get()}
         self.cfg = cfg
         try:
             cloud.save_config(cfg)

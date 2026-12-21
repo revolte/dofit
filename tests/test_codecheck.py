@@ -216,3 +216,112 @@ class Cli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+JS_GOOD = "function add(a, b) { return a + b; }\nmodule.exports = { add };\n"
+JS_BAD = JS_GOOD.replace("a + b", "a - b")
+JS_TESTS = ("const assert = require('assert');\nconst { add } = require('./solution');\n"
+            "test('small', () => { assert.strictEqual(add(1, 2), 3); });\n"
+            "test('zero', () => { assert.strictEqual(add(0, 0), 0); });\n"
+            "test('negative', () => { assert.strictEqual(add(-1, 1), 0); });\n")
+C_GOOD = "int add(int a, int b) { return a + b; }\n"
+C_BAD = C_GOOD.replace("a + b", "a - b")
+C_TESTS = ('#include "solution.c"\n#include <assert.h>\nvoid test_small(void) { assert(add(1, 2) == 3); }\n'
+           "void test_zero(void) { assert(add(0, 0) == 0); }\nvoid test_negative(void) { assert(add(-1, 1) == 0); }\n")
+
+
+class Languages(unittest.TestCase):
+    def test_guess(self):
+        for task, lang in [("a C++ class for a stack", "cpp"), ("write it in JavaScript", "javascript"),
+                           ("use node.js", "javascript"), ("a function in C that reverses", "c"),
+                           ("make a C program", "c"), ("parse CSV lines", "python"), ("C# is not supported", "python")]:
+            self.assertEqual(cc.guess_language(task), lang, task)
+
+    def test_split_and_count(self):
+        s, t = cc.split_answer(f"```javascript\n{JS_GOOD}```\n```js\n{JS_TESTS}```", "javascript")
+        self.assertIn("a + b", s)
+        self.assertEqual(cc.count_tests(t, "javascript"), 3)
+        s, t = cc.split_answer(f"```c\n{C_GOOD}```\n```c\n{C_TESTS}```\n```bash\ngcc x.c\n```", "c")
+        self.assertIn("a + b", s)
+        self.assertEqual(cc.count_tests(t, "c"), 3)
+
+    def run_lang(self, lang, good, bad, tests):
+        if cc.tool_for(lang) is None:
+            self.skipTest(f"{lang} is not installed")
+        r = cc.run_tests(good, tests, ask=lambda: True, lang=lang)
+        self.assertEqual((r["passed"], r["failed"]), (3, []), r["output"])
+        r = cc.run_tests(bad, tests, ask=lambda: True, lang=lang)
+        self.assertEqual(r["passed"], 1)
+        self.assertEqual(len(r["failed"]), 2, r["output"])
+        return r
+
+    def test_javascript(self):
+        r = self.run_lang("javascript", JS_GOOD, JS_BAD, JS_TESTS)
+        self.assertIn("FAILED small", r["output"])
+        esm = "export function add(a, b) { return a + b; }\n"            # the newer module style works too
+        self.assertEqual(cc.run_tests(esm, JS_TESTS, ask=lambda: True, lang="javascript")["passed"], 3)
+
+    def test_c(self):
+        r = self.run_lang("c", C_GOOD, C_BAD, C_TESTS)
+        self.assertIn("Assertion", r["output"])
+        r = cc.run_tests("int add(int a, int b) { return a + b }\n", C_TESTS, ask=lambda: True, lang="c")
+        self.assertEqual(r["failed"], ["compiling"])
+        crash = "int add(int a, int b) { int *p = 0; return *p + a + b; }\n"
+        r = cc.run_tests(crash, C_TESTS, ask=lambda: True, lang="c")
+        self.assertEqual(r["passed"], 0)
+        self.assertIn("null pointer", r["output"])
+
+    def test_cpp(self):
+        self.run_lang("cpp", C_GOOD, C_BAD, C_TESTS.replace("solution.c", "solution.cpp"))
+
+    def test_own_test_function_cannot_hide_failures(self):
+        if cc.tool_for("javascript") is None:
+            self.skipTest("node is not installed")
+        own = JS_TESTS + ("function test(name, fn) {\n  try { fn(); console.log('ok ' + name); }\n"
+                          "  catch (e) { console.log('x ' + name); }\n}\n")
+        r = cc.run_tests(JS_BAD, own, ask=lambda: True, lang="javascript")
+        self.assertEqual((r["passed"], len(r["failed"])), (1, 2), r["output"])
+
+    def test_endless_loop_says_so(self):
+        if cc.tool_for("javascript") is None:
+            self.skipTest("node is not installed")
+        r = cc.run_tests("function add(){ while (true) {} }\nmodule.exports = { add };", JS_TESTS,
+                         ask=lambda: True, lang="javascript", timeout=3)
+        self.assertEqual(r["failed"], ["timeout"])
+
+    def test_missing_tool(self):
+        with mock.patch.object(cc, "tool_for", return_value=None):
+            with self.assertRaises(cc.Refused) as e:
+                cc.solve("add in JavaScript", fake_chat([]), lang="javascript")
+        self.assertIn("Node.js", str(e.exception))
+
+    def test_loop_in_javascript(self):
+        if cc.tool_for("javascript") is None:
+            self.skipTest("node is not installed")
+        chat = fake_chat([f"```javascript\n{JS_BAD}```\n```javascript\n{JS_TESTS}```",
+                          f"```javascript\n{JS_GOOD}```"])
+        rep = cc.solve("add two numbers", chat, ask=lambda: True, log=lambda *a: None, lang="javascript")
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["tries"], 2)
+        self.assertIn("```javascript\n// solution.js", chat.seen[1][0])
+        self.assertIn("JavaScript (Node.js)", chat.seen[0][0])
+
+
+class Ideas(unittest.TestCase):
+    def test_tests_first(self):
+        chat = fake_chat([f"```python\n{TESTS}```", f"```python\n{GOOD}```"])
+        rep = cc.solve("add two numbers", chat, ask=lambda: True, log=lambda *a: None, tests_first=True)
+        self.assertTrue(rep["ok"])
+        self.assertIn("Do not write the solution", chat.seen[0][0])
+        self.assertIn("def test_negative", chat.seen[1][0])          # the code request sees the tests
+
+    def test_several_answers_keeps_the_one_most_tests_agree_with(self):
+        weak = "from solution import *\ndef test_a():\n    assert add(0, 0) == 0\n"
+        replies = [answer(BAD, weak), answer(GOOD), answer(GOOD)]
+
+        def chat(messages, temperature=0):
+            return replies.pop(0)
+        rep = cc.solve("add", chat, ask=lambda: True, log=lambda *a: None, candidates=3)
+        self.assertTrue(rep["ok"])
+        self.assertIn("a + b", rep["solution"])
+        self.assertEqual(rep["tries"], 1)

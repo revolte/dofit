@@ -191,7 +191,7 @@ HELP = {"plan": "show the best way to run one model on this (or another) machine
         "lmstudio": "write dofit's plan into LM Studio's model load settings (lmstudio.ai)",
         "setup": "tune every model in Jan, Ollama and LM Studio at once",
         "gui": "open the Dofit window: run a local model or chat with a cloud AI",
-        "code": "the AI writes Python code and tests, Dofit runs them and has the AI fix failures"}
+        "code": "the AI writes code (Python, JavaScript, C, C++) and tests, Dofit runs them and has the AI fix failures"}
 
 
 def migrate_old_dirs():
