@@ -189,7 +189,7 @@ global.describe = (name, fn) => fn();
 
 # C and C++: a main() that runs one test by name is added; each test runs in its own process,
 # so a crash or a failed assert() stops only that test. Undefined behaviour (overflow, bad
-# shifts, ...) is caught by -fsanitize=undefined.
+# shifts, ...) is caught by -fsanitize=undefined where the compiler has it.
 C_DRIVER = r'''
 import json, re, subprocess, sys
 CC, EXT, STD = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -200,13 +200,17 @@ with open("runner." + EXT, "w") as f:
     f.write('#include "test_solution.%s"\n#include <string.h>\nint main(int argc, char **argv) {\n'
             '    if (argc < 2) return 2;\n%s    return 3;\n}\n' % (EXT, calls))
 lines, failed, passed = [], [], 0
-c = subprocess.run([CC, STD, "-DDOFIT_TEST", "-g", "-O1", "-Wall", "-fsanitize=undefined",
-                    "-fno-sanitize-recover=undefined", "runner." + EXT, "-o", "t", "-lm"],
-                   capture_output=True, text=True)
+UB = ["-fsanitize=undefined", "-fno-sanitize-recover=undefined"]
+build = lambda extra: subprocess.run([CC, STD, "-DDOFIT_TEST", "-g", "-O1", "-Wall"] + extra +
+                                     ["runner." + EXT, "-o", "t", "-lm"], capture_output=True, text=True)
+c = build(UB)
+if c.returncode and ("ubsan" in c.stderr or "sanitize" in c.stderr or "ld returned" in c.stderr):
+    c = build([])          # no checker library (MinGW gcc on Windows): compile without it
 if c.returncode:
     failed.append("compiling")
     lines.append("ERROR while compiling solution." + EXT + " / test_solution." + EXT + ":\n" +
-                 "\n".join(l for l in c.stderr.splitlines() if "error" in l or "^" in l or "|" in l)[:2500])
+                 "\n".join(l for l in c.stderr.splitlines() if "error" in l or "^" in l or "|" in l
+                           or "undefined reference" in l or "cannot find" in l)[:2500])
 elif not names:
     failed.append("no tests")
     lines.append("No test functions found: write functions like void test_something(void).")
