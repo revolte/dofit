@@ -38,6 +38,15 @@ AUTHOR = "revolte"
 HOMEPAGE = "https://github.com/revolte/dofit"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CONTEXTS = ["auto", "4096", "8192", "16384", "32768", "65536", "131072"]
+AUTO_GROW_MAX = 32768       # the window raises the context by itself up to this; larger: by hand
+
+
+def next_context(n):
+    """The next context in the menu after n, for a model that ran out of room (None: no more)."""
+    for c in CONTEXTS[1:]:
+        if n < int(c) <= AUTO_GROW_MAX:
+            return int(c)
+    return None
 SOURCES = [("hf", "Hugging Face"), ("local", "Downloaded"), ("file", "My own file")]
 BG, ACCENT, ACCENT_DARK = "#f5f6f8", "#5b4ef0", "#4537d6"     # the icon's blue-violet
 OWN_FILE_HINT = ("A GGUF file you downloaded or made yourself (a fine-tune, a merge, ...). "
@@ -217,6 +226,8 @@ class App:
         self.server = None                # `dofit run` process
         self.task = None                  # `dofit plan` / `dofit recommend` process
         self.ready_port = None
+        self.running_ctx = None           # context of the running model, from `dofit run`
+        self._after_ready = None          # what to do when the restarted model is ready
         self.variants = []
         self.local_list = []
         self.helper_list = []
@@ -349,6 +360,8 @@ class App:
         opts = ttk.Frame(f)
         opts.grid(row=2, column=0, sticky="ew", pady=(4, 0))
         ttk.Label(opts, text="Context (tokens):").pack(side="left")
+        # "auto" starts at 8192; a model the window started is restarted with more when a
+        # chat or Test & fix runs out of room (up to AUTO_GROW_MAX). A number here is used as is.
         self.ctx_var = tk.StringVar(value="auto")
         ttk.Combobox(opts, textvariable=self.ctx_var, values=CONTEXTS, width=8).pack(
             side="left", padx=(4, 12))
@@ -742,12 +755,12 @@ class App:
         return (self.local_list[sel[0]][0].split("   (")[0]
                 if self.source.get() == "local" and sel else model_label(spec))
 
-    def start(self):
+    def start(self, ask=True):
         spec = self.model_spec()
         if not spec:
             return
         if self.server and self.server.running():
-            if not messagebox.askyesno("Dofit", "A model is already running. Stop it and start "
+            if ask and not messagebox.askyesno("Dofit", "A model is already running. Stop it and start "
                                        "this one?"):
                 return
             self.stopping = True
@@ -756,6 +769,7 @@ class App:
         if not port.isdigit():
             port = "8080"
         self.ready_port = None
+        self.running_ctx = None
         self.stopping = False
         self._out_tail = ""
         self.local_name = self.spec_name(spec)
@@ -780,9 +794,13 @@ class App:
         if disk:
             self.show_disk(self.local_name, disk)
         self._out_tail = (self._out_tail + text)[-800:]
+        m = re.search(r"context: (\d+) tokens", self._out_tail)
+        if m and self.ready_port is None:
+            self.running_ctx = int(m.group(1))
         if self.ready_port is None and "Ready in" in self._out_tail:
             self.ready_port = port
-            self.status_var.set(f"Running on port {port}")
+            self.status_var.set(f"Running on port {port}"
+                                + (f", context {self.running_ctx} tokens" if self.running_ctx else ""))
             self.show_progress(None)
             self.model_ready("the helper model is not used" in self._out_tail)
         elif self.ready_port is None:
@@ -830,6 +848,10 @@ class App:
         if helper_off:
             self.chat_write("The helper model is not used: it does not match this model. Choose a "
                             "small model of the same family and version.\n", "hint")
+        then, self._after_ready = self._after_ready, None
+        if then:
+            then()
+            return
         self.chat_write("Type your message in the box below and press Enter.\n", "hint")
         self.input.focus_set()
 
@@ -837,6 +859,7 @@ class App:
         if gen != self.server_gen:
             return
         self.ready_port = None
+        self._after_ready = None
         self.show_progress(None)
         if self.stopping or code == 0:
             self.show_disk("", "")
@@ -1016,11 +1039,13 @@ class App:
         messages = list(self.history)
         system = self.system_var.get().strip()
 
+        info = {}
+
         def work():
             answer, err, last = [], None, None
             try:
                 for what, piece in cloud.stream_chat(kind, base, key, model, messages, system,
-                                                     stop=lambda: self.stop_answer):
+                                                     stop=lambda: self.stop_answer, info=info):
                     if what == "text":
                         if last == "think":
                             self.ui(self.chat_write, "\n")
@@ -1031,16 +1056,18 @@ class App:
                     last = what
             except Exception as e:
                 err = e
-            self.ui(self._answer_done, "".join(answer), err)
+            self.ui(self._answer_done, "".join(answer), err, info, text)
         self._bg(work)
 
-    def _answer_done(self, answer, err):
+    def _answer_done(self, answer, err, info=None, text=""):
+        full = (not self.stop_answer and self.is_local()
+                and (cloud.is_context_error(err) or (info or {}).get("finish") == "length"))
         if err:
             self.chat_write(f"\n[{err}]", "error")
         if self.stop_answer:
             self.chat_write(" [stopped]", "error")
         self.chat_write("\n")
-        if answer:
+        if answer and not full:
             self.history.append({"role": "assistant", "content": answer})
         else:                               # keep user/assistant turns alternating
             self.history.pop()
@@ -1048,6 +1075,29 @@ class App:
         self.send_btn.configure(state="normal")
         self.halt_btn.configure(state="disabled")
         self.input.focus_set()
+        if full and not self._grow_context(lambda: self._send_again(text)):
+            self.chat_write("The model ran out of room for this conversation. Choose a larger "
+                            "Context under Local AI and press Start, or clear the chat.\n", "hint")
+
+    def _grow_context(self, then):
+        """A model this window started ran out of room: restart it with the next larger
+        context and call then() when it is ready. False when that is not possible."""
+        new = next_context(self.running_ctx or 0)
+        if not (new and self.running_ctx and self.ready_port and self.server
+                and self.server.running() and self.is_local()):
+            return False
+        self.chat_write(f"The model ran out of room at {self.running_ctx} tokens. Restarting it "
+                        f"with {new} tokens, then trying again ...\n", "hint")
+        self.ctx_var.set(str(new))
+        self._after_ready = then
+        self.start(ask=False)
+        return True
+
+    def _send_again(self, text):
+        self._placeholder_off()
+        self.input.delete("1.0", "end")
+        self.input.insert("1.0", text)
+        self.send()
 
     def halt(self):
         self.stop_answer = True
@@ -1137,6 +1187,15 @@ class App:
             b.configure(state="normal")
         self.halt_btn.configure(state="disabled")
         self.input.focus_set()
+        no_room = (rep and rep["note"] == codecheck.NO_ROOM) or cloud.is_context_error(err)
+        if no_room and not self.stop_answer:
+            self._grow_context(lambda: self._test_again(task))
+
+    def _test_again(self, task):
+        self._placeholder_off()
+        self.input.delete("1.0", "end")
+        self.input.insert("1.0", task)
+        self.test_fix()
 
     # ---------------------------------------------------------------- about --
     def about(self):

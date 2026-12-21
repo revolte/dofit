@@ -221,10 +221,17 @@ def is_local(base):
     return host in ("localhost", "127.0.0.1", "::1")
 
 
-def stream_chat(kind, base, key, model, messages, system="", stop=None, extra=None):
+def is_context_error(err):
+    """The server refused because the conversation does not fit in the model's context."""
+    m = str(err or "").lower()
+    return "context" in m and any(w in m for w in ("exceed", "too long", "too large", "size"))
+
+
+def stream_chat(kind, base, key, model, messages, system="", stop=None, extra=None, info=None):
     """Yield (kind, text) pieces of the answer as they arrive. `stop()` returning True
     ends the answer early. `extra`: more request fields, for OpenAI-compatible local servers
-    only (cloud services refuse fields they do not know)."""
+    only (cloud services refuse fields they do not know). `info` (a dict) gets "finish", the
+    OpenAI finish_reason: "length" from a local server means the context was full."""
     if not model:
         raise CloudError("choose a model first")
     url, body = build_request(kind, base, model, messages, system)
@@ -235,6 +242,10 @@ def stream_chat(kind, base, key, model, messages, system="", stop=None, extra=No
         for event in sse_events(resp):
             if stop and stop():
                 return
+            if info is not None and kind == "openai":
+                for c in event.get("choices", [])[:1]:
+                    if c.get("finish_reason"):
+                        info["finish"] = c["finish_reason"]
             yield from pieces(kind, event)
     finally:
         resp.close()

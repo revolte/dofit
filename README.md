@@ -110,6 +110,10 @@ install; on Linux, tkinter may be a separate package (`sudo apt install python3-
   own `.gguf` file** (a fine-tune or merge you made: convert other formats with llama.cpp's
   `convert_hf_to_gguf.py` first). "Check fit" shows the plan, and says so when a model is bigger than your memory and runs partly from disk; "Start" downloads the model if
   needed and runs it with `dofit run`; "Stop" shuts it down.
+  **Context (tokens)** is how much text the model can hold at once (question, answer and its
+  thinking). "auto" starts at 8192 and the status line shows the real value; when a chat or
+  Test & fix runs out of room, Dofit restarts the model with the next size (up to 32768) and
+  asks again. Pick or type a number to choose it yourself (larger contexts use more memory).
   **Helper model** (optional) is a small model of the same family that guesses the next words
   for the big one (`dofit run BIG --helper SMALL` in a terminal).
 - **Cloud AI:** Claude, ChatGPT, Gemini, Mistral, DeepSeek, Grok, Groq, OpenRouter, or any

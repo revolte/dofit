@@ -240,7 +240,15 @@ def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda
             rep["note"] = "stopped"
             break
         log(f"Attempt {attempt}: asking the AI ...")
-        answer = chat(messages)
+        try:
+            answer = chat(messages)
+        except Exception as e:
+            from .cloud import is_context_error
+            if not is_context_error(e):
+                raise
+            log("  Stopped: " + NO_ROOM + ".")
+            rep["note"], rep["tries"] = NO_ROOM, attempt
+            break
         solution, tests = split_answer(answer)
         if user_tests:
             tests = user_tests
@@ -291,13 +299,15 @@ def chat_function(kind, base, key, model, system="", stop=None, think=False):
     extra = {"chat_template_kwargs": {"enable_thinking": bool(think)}}
 
     def chat(messages):
-        text, thought = [], 0
-        for what, t in cloud.stream_chat(kind, base, key, model, messages, system, stop=stop, extra=extra):
+        text, thought, info = [], 0, {}
+        for what, t in cloud.stream_chat(kind, base, key, model, messages, system, stop=stop,
+                                         extra=extra, info=info):
             if what == "text":
                 text.append(t)
             else:
                 thought += len(t)
-        chat.no_room = thought > 0 and not "".join(text).strip()
+        empty = not "".join(text).strip()
+        chat.no_room = empty and (thought > 0 or info.get("finish") == "length")
         return "".join(text)
     chat.no_room = False
     return chat
