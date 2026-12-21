@@ -43,6 +43,7 @@ public class Tests {
         hub();
         download(tiny);
         visible();
+        markdown();
         engine(tiny, engineCmd);
 
         System.out.println(failures == 0 ? "all tests passed" : failures + " test(s) failed");
@@ -258,6 +259,23 @@ public class Tests {
         check(Engine.visibleReply("<think>\nhmm</think>\n\nHello!").equals("Hello!"), "thinking hidden");
         check(Engine.visibleReply("<think>\nstill going").equals("Thinking…"), "thinking in progress");
         check(Engine.unescape(Engine.escape("a\\b\nc\r")).equals("a\\b\nc\r"), "line escaping round trip");
+    }
+
+    static void markdown() {
+        List<Markdown.Part> p = Markdown.parse("Here:\n```python\ndef f():\n    return 1\n```\nDone, use `f()` **now**.");
+        check(p.size() == 7, "markdown parts");
+        check(p.get(0).kind == Markdown.TEXT && p.get(0).text.equals("Here:\n"), "markdown text before code");
+        check(p.get(1).kind == Markdown.CODE_BLOCK && p.get(1).lang.equals("python")
+                && p.get(1).text.equals("def f():\n    return 1"), "markdown code block without fences, indent kept");
+        check(p.get(2).text.equals("Done, use ") && p.get(3).kind == Markdown.CODE && p.get(3).text.equals("f()"),
+                "markdown inline code");
+        check(p.get(5).kind == Markdown.BOLD && p.get(5).text.equals("now"), "markdown bold");
+        List<Markdown.Part> w = Markdown.parse("```js\nlet a = 1;\nlet b");
+        check(w.size() == 1 && w.get(0).kind == Markdown.CODE_BLOCK && w.get(0).text.equals("let a = 1;\nlet b"),
+                "markdown code block still being written");
+        List<Markdown.Part> plain = Markdown.parse("2 * 3 = 6, and a*b");
+        check(plain.size() == 1 && plain.get(0).kind == Markdown.TEXT, "markdown plain text untouched");
+        check(Markdown.parse("```\n```").get(0).text.isEmpty(), "markdown empty code block");
     }
 
     static void engine(String tiny, List<String> prefix) throws Exception {

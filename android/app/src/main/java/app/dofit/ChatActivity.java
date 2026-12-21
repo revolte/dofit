@@ -1,9 +1,21 @@
 package app.dofit;
 
 import android.app.Activity;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.LeadingMarginSpan;
+import android.text.style.LineBackgroundSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
+import android.text.TextPaint;
+import android.text.style.MetricAffectingSpan;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -150,7 +162,7 @@ public class ChatActivity extends Activity implements Engine.Listener {
             public void run() {
                 replyRaw.append(text);
                 if (replyView != null) {
-                    replyView.setText(Engine.visibleReply(replyRaw.toString()));
+                    replyView.setText(styled(Engine.visibleReply(replyRaw.toString())));
                     scrollDown();
                 }
             }
@@ -271,6 +283,108 @@ public class ChatActivity extends Activity implements Engine.Listener {
         status.setText(model.title + " · stopped");
         send.setEnabled(true);
         send.setText("Restart");
+    }
+
+    private static final int CODE_BG = Color.parseColor("#16191D");
+    private static final int X = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+
+    /** A reply with its Markdown shown as formatting: code blocks in a monospaced font on a darker
+     *  background (without the ``` lines), `inline code` monospaced, **bold** bold. */
+    private CharSequence styled(String s) {
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        int pad = Ui.dp(this, 8);
+        for (Markdown.Part p : Markdown.parse(s)) {
+            int start = b.length();
+            if (p.kind == Markdown.CODE_BLOCK) {
+                if (start > 0 && b.charAt(start - 1) != '\n') {
+                    b.append('\n');
+                    start++;
+                }
+                if (!p.lang.isEmpty()) {
+                    b.append(p.lang).append('\n');
+                    b.setSpan(new ForegroundColorSpan(Ui.DIM), start, b.length(), X);
+                    b.setSpan(new RelativeSizeSpan(0.8f), start, b.length(), X);
+                    start = b.length();
+                }
+                b.append(p.text.isEmpty() ? " " : p.text);
+                int end = b.length();
+                b.setSpan(new Mono(), start, end, X);
+                b.setSpan(new RelativeSizeSpan(0.75f), start, end, X);
+                b.setSpan(new CodeBackground(CODE_BG), start, end, X);
+                b.setSpan(new LeadingMarginSpan.Standard(pad), start, end, X);
+                b.append('\n');
+            } else {
+                b.append(p.text);
+                if (p.kind == Markdown.CODE) {
+                    b.setSpan(new Mono(), start, b.length(), X);
+                    b.setSpan(new ForegroundColorSpan(Ui.ACCENT), start, b.length(), X);
+                } else if (p.kind == Markdown.BOLD) {
+                    b.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), start, b.length(), X);
+                }
+            }
+        }
+        while (b.length() > 0 && b.charAt(b.length() - 1) == '\n') {
+            b.delete(b.length() - 1, b.length());
+        }
+        return b;
+    }
+
+    /** The monospaced font, set directly: on some phones (Samsung) the "monospace" family name
+     *  is mapped to the phone's own font, which is not monospaced. */
+    private static final class Mono extends MetricAffectingSpan {
+        @Override
+        public void updateDrawState(TextPaint p) {
+            apply(p);
+        }
+
+        @Override
+        public void updateMeasureState(TextPaint p) {
+            apply(p);
+        }
+
+        private static android.graphics.Typeface font;
+
+        /** The font file itself: Samsung's font styles replace Typeface.MONOSPACE too. */
+        private static android.graphics.Typeface font() {
+            if (font == null) {
+                for (String f : new String[]{"/system/fonts/DroidSansMono.ttf", "/system/fonts/CutiveMono.ttf"}) {
+                    try {
+                        if (new File(f).isFile()) {
+                            font = android.graphics.Typeface.createFromFile(f);
+                            break;
+                        }
+                    } catch (RuntimeException e) {
+                        // unreadable: try the next one
+                    }
+                }
+                if (font == null) {
+                    font = android.graphics.Typeface.MONOSPACE;
+                }
+            }
+            return font;
+        }
+
+        private static void apply(TextPaint p) {
+            p.setTypeface(font());
+        }
+    }
+
+    /** Fills the whole width of each code line, so a code block reads as one box. */
+    private static final class CodeBackground implements LineBackgroundSpan {
+        private final int color;
+
+        CodeBackground(int color) {
+            this.color = color;
+        }
+
+        @Override
+        public void drawBackground(Canvas c, Paint p, int left, int right, int top, int baseline,
+                                   int bottom, CharSequence text, int start, int end, int lnum) {
+            int old = p.getColor();
+            p.setColor(color);
+            c.drawRect(left, top, right, bottom, p);
+            p.setColor(old);
+        }
     }
 
     private TextView addBubble(String text, boolean user) {

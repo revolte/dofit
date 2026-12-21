@@ -11,7 +11,7 @@ mkdir -p "$OUT/classes"
 [ -f "$OUT/tiny.gguf" ] || python3 "$ROOT/engine/test/make_tiny_model.py" "$LLAMA_DIR" "$OUT/tiny.gguf"
 J="$ROOT/app/src/main/java/app/dofit"
 javac -nowarn -d "$OUT/classes" "$J/Json.java" "$J/Gguf.java" "$J/PhoneSpec.java" "$J/Planner.java" "$J/CpuLimit.java" \
-    "$J/Hub.java" "$J/Engine.java" "$ROOT/app/src/test/java/app/dofit/Tests.java"
+    "$J/Hub.java" "$J/Engine.java" "$J/Markdown.java" "$ROOT/app/src/test/java/app/dofit/Tests.java"
 # the whole app against Android's own API (screens included), when android.jar is installed
 #   sudo apt-get install android-sdk-platform-23
 ANDROID_JAR=${ANDROID_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar}
