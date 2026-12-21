@@ -236,7 +236,7 @@ Every report helps, even a short one:
 
 In the window, the **Feedback** button opens these pages; for a problem it fills in your Dofit
 version, system, RAM, graphics card and processor (no names, paths or files). Nothing is sent
-until you press Submit on GitHub, and Dofit itself never sends anything.
+until you press Submit on GitHub, and Dofit collects no usage data.
 
 ## Development
 
