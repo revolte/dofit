@@ -42,8 +42,22 @@ For comparison, a single answer with no tests got 26 of these 48 in the contest.
 - **B** gets as many correct as A and says PASSED for wrong code only twice. Answers that disagree
   catch each other's mistakes. It takes about twice the time of normal.
 
+## Check on the 35 everyday tasks
+
+Does the new default cost anything on ordinary work? These are the 35 everyday tasks from the contest, with the same
+model and settings, 1 answer against 3, in rotating order, checked with hidden tests:
+
+| | Correct (hidden tests) | Said PASSED | **PASSED but wrong** | NOT PASSED but right | Seconds per task |
+|---|---|---|---|---|---|
+| 1 answer | 32 | 32 | **1** (business_days) | 1 | 50 |
+| 3 answers | **35** | 32 | **0** | 3 | 76 |
+
+3 answers solved all 35 tasks and never said PASSED for wrong code. It took 26 s more per task. Its only
+mistakes were 3 correct solutions marked NOT PASSED, the safe kind of mistake. (In the earlier comparison
+the same 1-answer setup got 34 of 35, so a run varies by a task or two.)
+
 **Decision:** Test & fix compares 3 answers by default (`dofit code --answers 1` and the
 "3 answers" box in the window turn it off for speed). Idea A was removed.
 
 Files: [test-and-fix-ideas-2026-12-21/](test-and-fix-ideas-2026-12-21/) (`hard_eval.py`, `hard_run.sh`,
-`hard.jsonl`, one line per problem and version: id, diff, v, loop_ok, hidden_ok, tries, n_tests, secs).
+`hard.jsonl`, and `day_eval.py` + `day.jsonl` for the everyday check; one line per problem and version: id, diff, v, loop_ok, hidden_ok, tries, n_tests, secs).
