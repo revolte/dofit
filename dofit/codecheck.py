@@ -222,10 +222,15 @@ for n in ([] if failed else names):
             continue
         why = (r.stderr.strip().splitlines() or ["exit code %d" % r.returncode])[-1]
         if r.returncode < 0:
-            why = {-6: "assert failed or abort()", -11: "crashed (segmentation fault: bad pointer or array index)",
+            why = {-6: "assert failed or abort()", -11: "crashed (segmentation fault: null or bad pointer, or array index)",
                    -8: "crashed (arithmetic error, e.g. division by zero)"}.get(r.returncode, "killed by signal %d" % -r.returncode)
             err = [l for l in r.stderr.splitlines() if "ssert" in l or "runtime error" in l]
             why = err[-1] if err else why
+        elif r.returncode >= 0xC0000000:            # Windows exception codes
+            why = {0xC0000005: "crashed (access violation: null or bad pointer, or array index)",
+                   0xC0000094: "crashed (integer division by zero)",
+                   0xC00000FD: "crashed (stack overflow: endless recursion?)"}.get(
+                       r.returncode, "crashed (Windows error 0x%08X)" % r.returncode)
     except subprocess.TimeoutExpired:
         why = "stopped after 10 s (endless loop?)"
     failed.append(n)

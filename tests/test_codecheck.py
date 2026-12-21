@@ -279,7 +279,7 @@ class Languages(unittest.TestCase):
         crash = "int add(int a, int b) { int *p = 0; return *p + a + b; }\n"
         r = cc.run_tests(crash, C_TESTS, ask=lambda: True, lang="c")
         self.assertEqual(r["passed"], 0)
-        self.assertIn("null pointer", r["output"])
+        self.assertIn("null", r["output"])         # UBSan's "null pointer", or the crash message
 
     def test_cpp(self):
         self.run_lang("cpp", C_GOOD, C_BAD, C_TESTS.replace("solution.c", "solution.cpp"))
