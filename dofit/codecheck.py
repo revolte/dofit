@@ -48,12 +48,18 @@ Reply with one code block: the complete solution.py.
 Task:
 {task}"""
 
-FIX = """Running the tests gave this result:
+FIX = """{task_part}Your last version:
+{code}
+Running the tests gave this result:
 ```
 {output}
 ```
-Find the cause. If the solution is wrong, fix the solution; if a test expects a wrong value, fix that
-test. Reply again with {what} (complete files, not only the changed lines)."""
+Find the cause. A test can be wrong too: work out by hand, step by step, what the failing test really
+sets up and what the right result is. If the solution is wrong, fix the solution; if a test expects a
+wrong value, fix that test. Reply with {what} (complete files, not only the changed lines)."""
+
+NO_ROOM = ("the AI used all its room while thinking and wrote no answer (the context is too small for "
+           "this task: start the model with a larger context, e.g. 16384)")
 
 # Runs inside the temporary folder: imports the tests, calls every test_ function, and prints a
 # JSON summary as the last line. Module-level asserts count as one test.
@@ -204,6 +210,18 @@ def split_answer(text):
     return solution, (tests[-1] if tests and tests[-1] is not solution else None)
 
 
+def _replaces_badly(old, new):
+    """New tests that are not valid Python, or keep less than half of the test functions
+    (the AI sent only the changed ones), while the old ones are valid."""
+    def ok(code):
+        try:
+            compile(code, "test_solution.py", "exec")
+            return True
+        except (SyntaxError, ValueError):
+            return False
+    return ok(old) and (not ok(new) or count_tests(new) * 2 < count_tests(old))
+
+
 def count_tests(tests):
     return len(re.findall(r"^\s*def\s+test\w*\s*\(", tests or "", re.M)) or (1 if "assert" in (tests or "") else 0)
 
@@ -223,7 +241,6 @@ def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda
             break
         log(f"Attempt {attempt}: asking the AI ...")
         answer = chat(messages)
-        messages.append({"role": "assistant", "content": answer})
         solution, tests = split_answer(answer)
         if user_tests:
             tests = user_tests
@@ -232,11 +249,18 @@ def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda
                 solution = max(blocks, key=len) if blocks else None
         elif tests is None and rep["tests"]:
             tests = rep["tests"]                       # the AI only resent the solution
+        elif rep["tests"] and tests and _replaces_badly(rep["tests"], tests):
+            log("  The AI's new tests were broken or only a part of the file: keeping the previous tests.")
+            tests = rep["tests"]
         rep.update(tries=attempt, solution=solution or rep["solution"], tests=tests or rep["tests"])
         if not solution or not tests:
+            if not answer.strip() and getattr(chat, "no_room", False):
+                log("  Stopped: " + NO_ROOM + ".")
+                rep["note"] = NO_ROOM
+                break
             msg = "The answer did not contain " + ("a code block." if not solution else "the tests code block.")
             log("  " + msg)
-            messages.append({"role": "user", "content": f"{msg} Reply again with {what}."})
+            messages = messages[:1] + [{"role": "user", "content": f"{msg} Reply again with {what}."}]
             continue
         n = count_tests(tests)
         if first_count is None:
@@ -251,17 +275,31 @@ def solve(task, chat, tries=3, user_tests=None, ask=None, log=print, stop=lambda
                                f"the AI removed tests while fixing ({first_count} -> {n})")
             break
         log(f"  {r['passed']} passed, {len(r['failed'])} failed: {', '.join(r['failed'][:5])}")
-        messages.append({"role": "user", "content": FIX.format(output=r["output"][-OUTPUT_TAIL:], what=what)})
+        code = f"```python\n# solution.py\n{solution}\n```\n" + ("" if user_tests else f"```python\n# test_solution.py\n{tests}\n```\n")
+        messages = [{"role": "user", "content": FIX.format(task_part=messages[0]["content"] + "\n\n", code=code,
+                                                            output=r["output"][-OUTPUT_TAIL:], what=what)}]
     return rep
 
 
-def chat_function(kind, base, key, model, system="", stop=None):
-    """chat(messages) -> text, through the same connection code as the chat window."""
+def chat_function(kind, base, key, model, system="", stop=None, think=False):
+    """chat(messages) -> text, through the same connection code as the chat window.
+    On a local server thinking is switched off (think=False): measured on 35 tasks with Qwen3.6,
+    Test & fix without thinking got 32 right at ~48 s per task, while thinking took minutes per
+    attempt and filled an 8k context before any code was written. chat.no_room is True after an
+    answer that was only thinking."""
     from . import cloud
+    extra = {"chat_template_kwargs": {"enable_thinking": bool(think)}}
 
     def chat(messages):
-        return "".join(t for what, t in cloud.stream_chat(kind, base, key, model, messages, system, stop=stop)
-                       if what == "text")
+        text, thought = [], 0
+        for what, t in cloud.stream_chat(kind, base, key, model, messages, system, stop=stop, extra=extra):
+            if what == "text":
+                text.append(t)
+            else:
+                thought += len(t)
+        chat.no_room = thought > 0 and not "".join(text).strip()
+        return "".join(text)
+    chat.no_room = False
     return chat
 
 
@@ -278,7 +316,9 @@ def report_text(rep):
     lines = [head]
     if rep["tests_by"] == "AI":
         lines.append("The tests were written by the AI too: read them, they show what was checked.")
-    if rep["note"] and rep["note"] != "stopped":
+    if rep["note"] == NO_ROOM:
+        lines.append(f"Why: {NO_ROOM}.")
+    elif rep["note"] and rep["note"] != "stopped":
         lines.append(f"Warning: {rep['note']}; the check is weaker than it looks.")
     return "\n".join(lines)
 

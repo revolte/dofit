@@ -215,12 +215,21 @@ def pieces(kind, event):
     return out
 
 
-def stream_chat(kind, base, key, model, messages, system="", stop=None):
+def is_local(base):
+    """True for a server on this computer (llama-server, LM Studio, Ollama)."""
+    host = urllib.parse.urlparse(base).hostname or ""
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
+def stream_chat(kind, base, key, model, messages, system="", stop=None, extra=None):
     """Yield (kind, text) pieces of the answer as they arrive. `stop()` returning True
-    ends the answer early."""
+    ends the answer early. `extra`: more request fields, for OpenAI-compatible local servers
+    only (cloud services refuse fields they do not know)."""
     if not model:
         raise CloudError("choose a model first")
     url, body = build_request(kind, base, model, messages, system)
+    if extra and kind == "openai" and is_local(base):
+        body.update(extra)
     resp = _request(url, body, headers_for(kind, key))
     try:
         for event in sse_events(resp):

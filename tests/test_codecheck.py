@@ -113,8 +113,53 @@ class Loop(unittest.TestCase):
         rep, chat = self.solve([answer(BAD), answer(GOOD)])
         self.assertTrue(rep["ok"])
         self.assertEqual(rep["tries"], 2)
-        self.assertIn("FAILED test_small", chat.seen[1][-1])     # the failure went back to the AI
+        self.assertIn("FAILED test_small", chat.seen[1][0])      # the failure went back to the AI
         self.assertIn("return a + b", rep["solution"])
+
+    def test_retry_is_one_short_message(self):
+        rep, chat = self.solve([answer(BAD), answer(BAD), answer(GOOD)])
+        self.assertTrue(rep["ok"])
+        for seen in chat.seen[1:]:
+            self.assertEqual(len(seen), 1)                     # not the growing conversation
+            self.assertIn("add two numbers", seen[0])          # the task
+            self.assertIn("return a - b", seen[0])             # the last code
+            self.assertIn("A test can be wrong too", seen[0])
+
+    def test_answer_that_was_only_thinking(self):
+        replies = ["", answer(GOOD)]
+
+        def chat(messages):
+            chat.no_room = True
+            return replies.pop(0)
+        rep = cc.solve("add", chat, ask=lambda: True, log=lambda *a: None)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(rep["tries"], 1)                      # stops: retrying cannot help
+        self.assertIn("larger context", cc.report_text(rep))
+
+    def test_thinking_off_only_for_local_servers(self):
+        from dofit import cloud
+        sent = []
+
+        class Resp(list):
+            def close(self): pass
+
+        def fake_request(url, body, headers):
+            sent.append(body)
+            return Resp([b'data: {"choices":[{"delta":{"content":"ok"}}]}\n', b"data: [DONE]\n"])
+        with mock.patch.object(cloud, "_request", fake_request):
+            cc.chat_function("openai", "http://127.0.0.1:8081/v1", "", "local")([{"role": "user", "content": "x"}])
+            cc.chat_function("openai", "https://api.openai.com/v1", "k", "gpt-5")([{"role": "user", "content": "x"}])
+        self.assertEqual(sent[0]["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertNotIn("chat_template_kwargs", sent[1])
+
+    def test_broken_or_partial_new_tests_keep_the_old_ones(self):
+        partial = "    def test_small():\n        assert add(1, 2) == 3\n"          # indented fragment
+        one = "from solution import *\ndef test_small():\n    assert add(1, 2) == 3\n"
+        for new in (partial, one):
+            rep, chat = self.solve([answer(BAD), answer(GOOD, new)])
+            self.assertTrue(rep["ok"], new)
+            self.assertEqual(rep["tests"].strip(), TESTS.strip())
+            self.assertEqual(rep["passed"], 3)
 
     def test_gives_up(self):
         rep, _ = self.solve([answer(BAD)] * 3, tries=3)
