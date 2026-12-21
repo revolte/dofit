@@ -86,6 +86,48 @@ class Run(unittest.TestCase):
         r = self.run_tests(GOOD, "assert add(2, 2) == 4\n")
         self.assertEqual((r["passed"], r["failed"]), (1, []))
 
+    def test_unittest_classes_run(self):
+        # tests written as a unittest.TestCase used to be skipped, and the run said PASSED
+        tests = ("import unittest\nfrom solution import *\n\nclass TestAdd(unittest.TestCase):\n"
+                 "    def test_small(self):\n        self.assertEqual(add(1, 2), 3)\n\n"
+                 "    def test_zero(self):\n        self.assertEqual(add(0, 0), 0)\n\n"
+                 "    def test_negative(self):\n        self.assertEqual(add(-1, 1), 0)\n")
+        r = self.run_tests(GOOD, tests)
+        self.assertEqual((r["passed"], r["failed"]), (3, []), r["output"])
+        r = self.run_tests(BAD, tests)
+        self.assertEqual(r["passed"], 1)
+        self.assertEqual(sorted(r["failed"]), ["TestAdd.test_negative", "TestAdd.test_small"])
+        self.assertIn("FAILED TestAdd.test_small", r["output"])
+        self.assertNotIn("dofit-code-", r["output"])          # no temporary folder names for the AI
+
+    def test_plain_test_classes_run(self):
+        tests = ("from solution import *\n\nclass TestAdd:\n    def setup_method(self, method):\n"
+                 "        self.one = 1\n\n    def test_small(self):\n        assert add(self.one, 2) == 3\n\n"
+                 "    def test_negative(self):\n        assert add(-1, self.one) == 0\n")
+        self.assertEqual(self.run_tests(GOOD, tests)["passed"], 2)
+        r = self.run_tests(BAD, tests)
+        self.assertEqual(sorted(r["failed"]), ["TestAdd.test_negative", "TestAdd.test_small"])
+
+    def test_a_class_without_tests_is_not_a_pass(self):
+        r = self.run_tests(GOOD, "import unittest\nfrom unittest import TestCase\n\n"
+                                 "class TestAdd(unittest.TestCase):\n    pass\n")
+        self.assertEqual((r["passed"], r["failed"]), (0, ["no tests"]))
+
+    def test_sys_exit_fails_only_that_test(self):
+        tests = TESTS.replace("def test_zero():\n    assert add(0, 0) == 0\n",
+                              "def test_zero():\n    import sys\n    sys.exit(0)\n")
+        r = self.run_tests(GOOD, tests)
+        self.assertEqual((r["passed"], r["failed"]), (2, ["test_zero"]), r["output"])
+        self.assertIn("sys.exit", r["output"])
+        r = self.run_tests(GOOD, "import unittest\nfrom solution import *\n\nclass TestAdd(unittest.TestCase):\n"
+                                 "    def test_exit(self):\n        raise SystemExit(1)\n\n"
+                                 "    def test_small(self):\n        self.assertEqual(add(1, 2), 3)\n")
+        self.assertEqual((r["passed"], r["failed"]), (1, ["TestAdd.test_exit"]))
+
+    def test_async_tests_are_awaited(self):
+        r = self.run_tests(BAD, "from solution import *\n\nasync def test_small():\n    assert add(1, 2) == 3\n")
+        self.assertEqual(r["failed"], ["test_small"])
+
     def test_endless_loop_is_stopped(self):
         r = self.run_tests("def add(a, b):\n    while True: pass\n", timeout=2)
         self.assertTrue(r["failed"])

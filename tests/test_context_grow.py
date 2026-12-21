@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 from dofit import cloud, codecheck as cc
-from dofit.gui import next_context
+from dofit.gui import context_args, next_context
 
 
 class Pieces(unittest.TestCase):
@@ -14,6 +14,11 @@ class Pieces(unittest.TestCase):
         self.assertEqual(next_context(16384), 32768)
         self.assertEqual(next_context(5000), 8192)
         self.assertIsNone(next_context(32768))          # larger only by hand
+
+    def test_context_args(self):
+        self.assertEqual(context_args("auto"), [])
+        self.assertEqual(context_args("auto", 16384), ["--ctx", "16384"])
+        self.assertEqual(context_args(" 8192 ", 16384), ["--ctx", "8192"])   # the user's choice wins
 
     def test_context_errors(self):
         self.assertTrue(cloud.is_context_error("the request exceeds the available context size, try increasing it"))
@@ -53,6 +58,7 @@ class Window(unittest.TestCase):
         self.app = gui.App(self.root)
         self.app.server = mock.Mock(running=lambda: True)
         self.app.ready_port, self.app.running_ctx = 8080, 8192
+        self.app.running_spec = "model.gguf"
         self.app.is_local = lambda: True
         self.app._clear_chat()                      # a chat is going on, no welcome text
 
@@ -63,7 +69,9 @@ class Window(unittest.TestCase):
             app.answering = True
             app._answer_done("", None, {"finish": "length"}, "long question")
             start.assert_called_once_with(ask=False)
-            self.assertEqual(app.ctx_var.get(), "16384")
+            self.assertEqual(app.ctx_var.get(), "auto")          # the menu keeps the user's choice
+            self.assertEqual(app._ctx_args("model.gguf"), ["--ctx", "16384"])
+            self.assertEqual(app._ctx_args("other.gguf"), [])     # another model starts at auto
             self.assertEqual(app.history, [])
             app.model_ready()                           # the restarted model is ready
             send.assert_called_once()
@@ -77,6 +85,16 @@ class Window(unittest.TestCase):
             app._answer_done("hello", None, {"finish": "stop"}, "hi")
             start.assert_not_called()
         self.assertEqual(len(app.history), 2)
+
+    def test_a_context_the_user_chose_is_kept(self):
+        app = self.app
+        app.ctx_var.set("8192")
+        app.history = [{"role": "user", "content": "x"}]
+        with mock.patch.object(app, "start") as start:
+            app._answer_done("", None, {"finish": "length"}, "x")
+            start.assert_not_called()
+        self.assertEqual(app.ctx_var.get(), "8192")
+        self.assertIn("Choose a larger", app.chat.get("1.0", "end"))
 
     def test_at_the_limit_it_explains(self):
         app = self.app

@@ -18,7 +18,7 @@ model), looks at your hardware, and works out how to run the model with
 - and it **starts the model for you**, backing off automatically if the GPU runs out of memory.
 
 It is a single Python package with no dependencies. It is developed and measured on
-Linux; macOS and Windows are supported (RAM, CPU cores incl. Intel P/E cores, NVIDIA
+Linux; Android phones (through Termux), macOS and Windows are supported (RAM, CPU cores incl. Intel P/E cores, NVIDIA
 GPUs, disk speed) but not yet tested on real machines: reports welcome.
 
 ## Install
@@ -99,6 +99,38 @@ only about 4 billion are used for each token. These models are the best fit for
 small machines: dofit keeps the always-used parts on the GPU and the rarely-used
 "experts" in RAM.
 
+## On an Android phone (Termux)
+
+Dofit runs on Android phones (64-bit) in [Termux](https://termux.dev), a terminal app. Install
+Termux from F-Droid or its GitHub releases, open it and type:
+
+```bash
+pkg update && pkg upgrade
+pkg install python llama-cpp
+pip install dofit
+
+dofit recommend                 # models that fit this phone, and how fast
+dofit run hf:unsloth/Qwen3.5-2B-GGUF:Q4_K_M   # or one from the list
+# -> open http://localhost:8080 in the phone's browser to chat
+```
+
+On a phone Dofit plans for the CPU's big cores and leaves out the small power-saving ones,
+which would slow the others down. The graphics chip shares the phone's memory and writes
+answers about as fast as the CPU, so plans don't use it. To try it anyway, install
+`llama-cpp-backend-vulkan` (or `llama-cpp-backend-opencl` on Snapdragon phones) and add
+`-- -ngl 99` to `dofit run`. Android closes background apps when the app in front needs
+memory, so Dofit counts on about half the phone's RAM for a model and keeps 1.5 GB or more free.
+`dofit hw` shows what it found, and `dofit recommend --ram 8 --phone` plans for another phone.
+
+- Keep Termux open while you chat. `termux-wake-lock` keeps it running with the screen off.
+- If Android stops the model, close other apps, or use a smaller model or `--ctx 2048`.
+- Phones slow down when they get hot. `dofit probe` (after your first `dofit run`) measures
+  this phone's real speed, so later estimates use it.
+- `dofit code` (Test & fix) works on the phone too: `pkg install clang` for C and C++,
+  `pkg install nodejs` for JavaScript. Android has no sandbox for it, so Dofit asks before it
+  runs the AI's code.
+- The Dofit window, and `dofit jan`, `ollama` and `lmstudio`, are for computers.
+
 ## The window
 
 Prefer clicking to typing? `dofit gui` opens a window (`dofit-gui` does the same, and on
@@ -139,11 +171,11 @@ the GPU is held below its usual power: models then run much slower than planned.
 | `dofit recommend` | Ranks Hugging Face GGUF models for your machine. It reads only headers (a few MB per model, cached) and picks the best-quality compression up to Q6_K that fits and reaches `--min-speed` (default 10 tok/s). It checks the most downloaded models plus a few well-known small ones, so small computers get suggestions too. Files below 3 bits per weight (IQ2, IQ1) are not recommended, because a smaller model at normal compression usually answers better; `--min-bits 0` allows them. Use `--repo user/name-GGUF` to check specific repos. |
 | `dofit run MODEL` | Plans and starts `llama-server` (llama.cpp by default; `--engine ik` uses [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) if installed). Models with MTP heads get speculative decoding automatically (`--mtp off` to disable). Mixture-of-experts models too big for the GPU, but whose experts fit in RAM, use llama.cpp's cache of recently used experts by themselves (llama.cpp b12191 or later; `--moe-cache off` to disable): on an 8 GB GPU with 30 GB RAM, Qwen3.6-35B wrote 60-70% faster, Qwen3-30B 50-70% and gpt-oss-20b 13-18% (see results/moe-cache-2026-12-19.md). MODEL can be a `.gguf` file, an Ollama model name (e.g. `qwen3:8b`), or `hf:user/repo:QUANT` (the uploader may be left out, e.g. `hf:Qwen3-4B-GGUF:Q6_K`: the official or best-known repo of that name is used; downloaded once into `~/.cache/dofit/models` with progress; a dropped or stalled connection resumes by itself, and after Ctrl+C the same command continues; a copy already in the Hugging Face cache is reused). Use `--ctx 32768` for a longer context, `--dry-run` to only print the command, and put extra llama-server flags after `--`. Only this computer can use the server, and web pages open in your browser cannot (`--cors-origins localhost`); `--host 0.0.0.0` opens it to your network, then also add `-- --api-key SECRET`. |
 | `dofit run MODEL --helper SMALL` | Adds a small model of the same family and version that guesses the next words; the big one checks them. Measured: 6x faster on code and 2.4x on prose for a model streaming from disk, about 2x and 1.2x for a 32B model partly on the GPU, about 4x and 1.3x for one fully on it; for a mixture-of-experts model 1.6x on code, but prose about 18% slower. Example: `dofit run hf:bartowski/Qwen2.5-Coder-32B-Instruct-GGUF:Q4_K_M --helper hf:bartowski/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q8_0`. |
-| `dofit code "TASK"` | The AI writes code in **Python, JavaScript, C or C++** (the language the task names, or `--lang`; JavaScript needs Node.js, C/C++ need gcc/g++) and its tests, Dofit runs the tests and sends the failures back, up to 3 tries, then prints the code with PASSED or NOT PASSED. The AI first writes 3 answers that check each other's code, which on hard contest problems cut wrong PASSED results from 7 to 2 at about twice the time, and on 35 everyday tasks got all 35 right against 32 ([results](results/test-and-fix-ideas-2026-12-21.md)); `--answers 1` (or untick **3 answers** in the window) is faster. Uses the model `dofit run` started (or `--server` for LM Studio, Ollama or a cloud service); `--tests my_tests.py` uses your own tests instead of the AI's. Also the **Test & fix** button in the window. On Linux with bubblewrap (`bwrap`) the code runs in a closed sandbox (no network, no access to your files, 30 s, 2 GB); elsewhere there is no sandbox, so Dofit asks before every run. Why: in a coding contest on an 8 GB laptop the best local model still got 5 of 35 everyday tasks wrong ([results](results/coding-contest-2026-12-20.md)). |
+| `dofit code "TASK"` | The AI writes code in **Python, JavaScript, C or C++** (the language the task names, or `--lang`; JavaScript needs Node.js, C/C++ need gcc/g++) and its tests, Dofit runs the tests and sends the failures back, up to 3 tries, then prints the code with PASSED or NOT PASSED. The AI first writes 3 answers that check each other's code, which on hard contest problems cut wrong PASSED results from 7 to 2 at about twice the time, and on 35 everyday tasks got all 35 right against 32 ([results](results/test-and-fix-ideas-2026-12-21.md)); `--answers 1` (or untick **3 answers** in the window) is faster. Uses the model `dofit run` started (or `--server` for another OpenAI-compatible server: LM Studio, Ollama, or an online service that speaks the OpenAI API, with `--key`; for Claude or Gemini use the window, which talks to them directly); `--tests my_tests.py` uses your own tests instead of the AI's. Also the **Test & fix** button in the window. On Linux with bubblewrap (`bwrap`) the code runs in a closed sandbox (no network, no access to your files, 30 s, 2 GB); elsewhere there is no sandbox, so Dofit asks before every run. Why: in a coding contest on an 8 GB laptop the best local model still got 5 of 35 everyday tasks wrong ([results](results/coding-contest-2026-12-20.md)). |
 | `dofit plan MODEL` | Prints the plan (memory, speed, maximum context) and the llama-server command. MODEL can be a GGUF file, an Ollama name, or a Hugging Face model as `hf:<repo>:<quant>` (e.g. `hf:Qwen/Qwen3-4B-GGUF:Q4_K_M`): only its header is read, nothing is downloaded. |
 | `dofit ollama [MODEL]` | Plans each installed Ollama model. `dofit ollama --apply MODEL` gives Ollama a tuned copy (`MODEL-dofit`, sharing the same file, no extra disk space): a larger context (Ollama's default 4096 tokens refuses a few-page document) and bigger prompt batches for MoE models that do not fit on the GPU. Measured with Qwen3.6-35B-A3B on an 8 GB GPU: long prompts read 2.3x faster, context 32k instead of 4k. `--undo MODEL` deletes the copy. |
 | `dofit probe` | Measures this machine's real speeds once (~70 s, needs a small local model; with two different small ones it also measures the cost of each layer run on the CPU, which differs 2x between laptops) and saves them; estimates for this machine then use your numbers instead of defaults. Run it plugged in and in the normal or performance power mode: results from battery, a power-saving mode or that vary between repeats are not saved (`--save-anyway` keeps them). Without llama-server it measures only the disk. |
-| `dofit hw` | Shows the detected RAM, GPU and CPU. |
+| `dofit hw` | Shows the detected RAM, GPU and CPU (on a phone: the chip, its big and small cores, and the memory a model can use). |
 | `dofit setup` | **The easy way.** Finds Jan, Ollama and LM Studio on this computer, shows what it would change for each of their models (the same plans as the three commands below), and applies everything after one "yes". Backups are kept; `dofit setup --undo` puts everything back. Ollama is included when it is running. |
 | `dofit jan [--apply MODEL \| --all] [--add FILE.gguf] [--undo MODEL]` | Uses dofit's plan in the [Jan](https://jan.ai) chat app. Jan's defaults put every layer on the GPU, so a model bigger than the GPU fails to load; this writes GPU layers, MoE experts in RAM, batch size, KV type, MTP and the largest context that keeps 90% of the speed (up to 32k; `--ctx` for another size) into Jan's per-model settings (a backup is kept). `--add` gives Jan a GGUF already on disk without copying it. Restart Jan afterwards, and run it again if you change a model's context size in Jan. Measured: Qwen3.6-35B-A3B on an 8 GB GPU, Jan's defaults fail, with this it answers at ~25-32 tok/s. |
 | `dofit lmstudio [--apply MODEL \| --all] [--undo MODEL]` | Uses dofit's plan in [LM Studio](https://lmstudio.ai). LM Studio lets llama.cpp place a big model itself, with 4 parallel slots, 512-token prompt batches and flash attention off; this writes GPU layers, MoE experts in RAM, batch size, KV type, MTP and the largest context that keeps 90% of the speed (up to 32k; `--ctx` for another size) into LM Studio's per-model load settings (a backup is kept), used by the app's Load button and by `lms load`. Eject and load the model again afterwards. Measured: Qwen3.6-35B-A3B on an 8 GB GPU, 16-22 → 30-32 tok/s, long prompts read 2.7x faster. |
@@ -151,7 +183,8 @@ the GPU is held below its usual power: models then run much slower than planned.
 
 **Planning for someone else's computer:** `plan` and `recommend` accept
 `--ram GB --vram GB`. For example, `dofit recommend --ram 8` answers "what can
-an 8 GB laptop without a GPU run?".
+an 8 GB laptop without a GPU run?", and `dofit recommend --ram 8 --phone` the same for an
+Android phone.
 
 ## Translating PDFs
 
@@ -241,7 +274,7 @@ until you press Submit on GitHub, and Dofit collects no usage data.
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -t .     # 150+ tests, a few seconds, no network or GPU needed
+python3 -m unittest discover -s tests -t .     # 280+ tests, about 30 seconds, no network or GPU needed
 ```
 
 GitHub runs them on Linux, macOS and Windows, with Python 3.9 to 3.13, on every push

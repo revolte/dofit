@@ -43,6 +43,13 @@ build() {
     cp "$WORK/build-$name/dofit_engine" "$OUT/libdofit_engine_$name.so"
     echo "built $OUT/libdofit_engine_$name.so"
 }
-build v8  generic                                  # any 64-bit ARM phone
-build v82 generic+v8_2a+dotprod+fullfp16           # Cortex-A55/A75 and later (2018 on)
-build v86 generic+v8_6a+dotprod+fullfp16+i8mm      # Cortex-A510/A710 and later (2022 on)
+# VARIANTS="v8" builds only the basic one (the tests use it; about 3 minutes each)
+VARIANTS=${VARIANTS:-"v8 v82 v86"}
+for v in $VARIANTS; do
+    case $v in
+        v8)  build v8  generic ;;                                  # any 64-bit ARM phone
+        v82) build v82 generic+v8_2a+dotprod+fullfp16 ;;           # Cortex-A55/A75 and later (2018 on)
+        v86) build v86 generic+v8_6a+dotprod+fullfp16+i8mm ;;      # Cortex-A510/A710 and later (2022 on)
+        *)   echo "unknown variant $v (v8, v82 or v86)"; exit 1 ;;
+    esac
+done

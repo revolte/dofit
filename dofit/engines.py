@@ -26,6 +26,9 @@ import subprocess
 IK_DIRS = ["~/ik_llama.cpp/build/bin", "~/llm-tools/ik_llama.cpp/build/bin"]
 # build folders, and a release zip unpacked into ~/llama.cpp (Windows, macOS)
 LLAMA_DIRS = ["~/llama.cpp/build/bin", "~/llm-tools/llama.cpp/build/bin", "~/llama.cpp"]
+if os.environ.get("TERMUX_VERSION") and os.environ.get("PREFIX"):
+    # Termux's package (pkg install llama-cpp), also when PATH does not include it
+    LLAMA_DIRS.append(os.path.join(os.environ["PREFIX"], "bin"))
 SERVER_EXE = "llama-server.exe" if os.name == "nt" else "llama-server"
 _HELP = {}
 

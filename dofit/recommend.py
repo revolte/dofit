@@ -4,6 +4,7 @@
   dofit recommend --search qwen         # search Hugging Face
   dofit recommend --repo unsloth/X-GGUF --repo Y/Z-GGUF
   dofit recommend --ram 8 --vram 0      # for someone else's laptop
+  dofit recommend --ram 8 --phone       # for an Android phone with 8 GB
 
 Reads only GGUF headers (a few MB per model, cached); no model is downloaded.
 For every model it picks the highest-quality quantization that fits in memory
@@ -181,16 +182,24 @@ def main(argv=None):
                     help="rank by model size (default; bigger is usually smarter) or speed")
     ap.add_argument("--ram", type=float, help="plan for a machine with this RAM (GB)")
     ap.add_argument("--vram", type=float, default=0.0, help="...and this GPU memory (GB)")
+    ap.add_argument("--phone", action="store_true", help="with --ram: an Android phone")
     a = ap.parse_args(argv)
 
-    if a.ram:
+    if a.ram and a.phone:
+        hw = hardware.manual(a.ram, phone=True)
+        where = f"an Android phone with {a.ram:g} GB RAM"
+    elif a.ram:
         hw = hardware.manual(a.ram, a.vram)
         where = f"a machine with {a.ram:g} GB RAM" + (f" + {a.vram:g} GB GPU" if a.vram else ", no GPU")
     else:
         hw = hardware.detect()
         planner.load_calibration(hardware.machine_id(hw), hw)
-        where = (f"this machine ({hw.ram_available / GB:.1f} GB RAM free"
-                 + (f", GPU {hw.vram_free / GB:.1f} GB free" if hw.gpus else ", no GPU") + ")")
+        if hw.phone:
+            where = (f"this phone (about {hw.ram_available / GB:.1f} GB RAM for a model, "
+                     f"{hw.cpu_threads} CPU threads)")
+        else:
+            where = (f"this machine ({hw.ram_available / GB:.1f} GB RAM free"
+                     + (f", GPU {hw.vram_free / GB:.1f} GB free" if hw.gpus else ", no GPU") + ")")
     try:
         repos = a.repo or hf.search_repos(a.search, a.limit)
     except (urllib.error.URLError, OSError) as e:

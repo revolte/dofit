@@ -1,11 +1,14 @@
-"""Detect the memory resources of the current machine (Linux/macOS/Windows best effort)."""
+"""Detect the memory resources of the current machine (Linux/macOS/Windows, and Android
+phones through Termux; best effort)."""
 import ctypes
+import glob
 import os
 import platform
 import re
 import shutil
 import struct
 import subprocess
+import sys
 from dataclasses import dataclass, field
 
 GiB = 1024 ** 3
@@ -20,12 +23,28 @@ class GPU:
 
 
 @dataclass
+class Phone:
+    """What `dofit hw` shows about an Android phone. The GPU is not planned for: it shares
+    the phone's memory with the CPU and, for generating text, is about as fast as the CPU."""
+    device: str = ""            # "Samsung SM-S928B"
+    soc: str = ""               # "Snapdragon 8 Gen 3 (SM8650)"
+    gpu: str = ""               # "Adreno 750"
+    android: str = ""           # Android version, "14"
+    big_cores: int = 0          # cores llama.cpp should use (not the small power-saving ones)
+    little_cores: int = 0
+    backends: list = field(default_factory=list)   # llama.cpp GPU support found: vulkan, opencl
+    ram_free_now: int = 0       # MemAvailable right now, before Android closes background apps
+
+
+@dataclass
 class Hardware:
     ram_total: int
     ram_available: int
     swap_free: int
     cpu_threads: int
     gpus: list = field(default_factory=list)
+    ram_reserve: int = None     # RAM to leave free; None: the planner's default
+    phone: Phone = None         # set on Android
 
     @property
     def vram_free(self):
@@ -145,9 +164,192 @@ def _amd_gpus(drm="/sys/class/drm"):
     return gpus
 
 
+# ---- Android (Termux) -----------------------------------------------------------------------
+
+def is_android(env=None, root="/"):
+    """True inside Termux (or another Android shell). Python reports 'Linux' there (or, since
+    3.13 built for Android, 'android')."""
+    env = os.environ if env is None else env
+    return bool(env.get("TERMUX_VERSION") or "com.termux" in env.get("PREFIX", "")
+                or sys.platform == "android"
+                or os.path.exists(os.path.join(root, "system", "build.prop")))
+
+
+def _getprop(key):
+    """An Android system property ('' when unknown or not on Android)."""
+    exe = shutil.which("getprop") or ("/system/bin/getprop"
+                                      if os.path.exists("/system/bin/getprop") else None)
+    if not exe:
+        return ""
+    try:
+        return subprocess.run([exe, key], capture_output=True, text=True,
+                              timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+# Qualcomm part numbers (ro.soc.model) of common phone chips, for a readable name.
+SNAPDRAGON = {"SM8450": "Snapdragon 8 Gen 1", "SM8475": "Snapdragon 8+ Gen 1",
+              "SM8550": "Snapdragon 8 Gen 2", "SM8650": "Snapdragon 8 Gen 3",
+              "SM8750": "Snapdragon 8 Elite"}
+# ARM's small power-saving cores (CPU part in /proc/cpuinfo, implementer 0x41). llama.cpp
+# threads on them hold the big cores back: every thread waits for the slowest one.
+LITTLE_PARTS = {0xd03, 0xd04, 0xd05, 0xd46, 0xd80}   # Cortex-A53, A35, A55, A510, A520
+LITTLE_FREQ = 0.7     # without CPU parts: cores below 70% of the fastest clock count as small
+
+
+def soc_name(getprop=None, cpuinfo=""):
+    getprop = getprop or _getprop
+    model = getprop("ro.soc.model")
+    maker = getprop("ro.soc.manufacturer")
+    if model:
+        known = SNAPDRAGON.get(model.upper())
+        if known:
+            return f"{known} ({model})"
+        return f"{maker} {model}".strip() if maker and maker.upper() not in ("QTI", "QCOM") \
+            else model
+    for line in cpuinfo.splitlines():
+        if line.lower().startswith("hardware"):
+            return line.split(":", 1)[1].strip()
+    return getprop("ro.board.platform") or getprop("ro.hardware")
+
+
+def gpu_name(getprop=None, root="/"):
+    getprop = getprop or _getprop
+    adreno = _read(os.path.join(root, "sys/class/kgsl/kgsl-3d0/gpu_model"))   # "Adreno750v2"
+    m = re.match(r"adreno\s*(\d+)", adreno, re.I)
+    if m:
+        return f"Adreno {m.group(1)}"
+    for path in glob.glob(os.path.join(root, "sys/devices/platform/*mali*/gpuinfo")):
+        info = _read(path)                                     # "Mali-G715 10 cores r0p0 ..."
+        if info:
+            return " ".join(info.split()[:3]) if "cores" in info.split()[:3] else info.split()[0]
+    egl = getprop("ro.hardware.egl")                           # "adreno", "mali", ...
+    return egl.capitalize() if egl else ""
+
+
+def parse_cpuinfo_parts(text):
+    """{cpu number: (implementer, part)} from /proc/cpuinfo on ARM."""
+    parts, cpu, impl = {}, None, None
+    for line in text.splitlines():
+        key, _, val = line.partition(":")
+        key, val = key.strip().lower(), val.strip()
+        try:
+            if key == "processor":
+                cpu, impl = int(val), None
+            elif key == "cpu implementer":
+                impl = int(val, 16)
+            elif key == "cpu part" and cpu is not None:
+                parts[cpu] = (impl, int(val, 16))
+        except ValueError:
+            continue
+    return parts
+
+
+def cpu_clusters(root="/", cpuinfo=""):
+    """[(max clock kHz, little?, [cpu numbers])], fastest first, for a phone's CPU groups.
+    Little cores come from the CPU part (ARM's small cores) or, without it, the clock."""
+    freqs = {}
+    for d in glob.glob(os.path.join(root, "sys/devices/system/cpu/cpu[0-9]*")):
+        try:
+            n = int(os.path.basename(d)[3:])
+        except ValueError:
+            continue
+        f = _read(os.path.join(d, "cpufreq", "cpuinfo_max_freq"))
+        freqs[n] = int(f) if f.isdigit() else 0
+    if not freqs:
+        return []
+    parts = parse_cpuinfo_parts(cpuinfo)
+    top = max(freqs.values())
+    groups = {}
+    for n, f in freqs.items():
+        impl, part = parts.get(n, (None, None))
+        if part is not None:
+            little = impl == 0x41 and part in LITTLE_PARTS
+        else:
+            little = bool(top) and f < LITTLE_FREQ * top
+        groups.setdefault((f, little), []).append(n)
+    return sorted(((f, little, sorted(c)) for (f, little), c in groups.items()),
+                  key=lambda g: (g[1], -g[0]))
+
+
+def big_little(clusters):
+    """(big cores, little cores). All cores count as big when none is little."""
+    little = sum(len(c) for _, is_little, c in clusters if is_little)
+    total = sum(len(c) for _, _, c in clusters)
+    return (total - little, little) if total > little else (total, 0)
+
+
+def thread_options(clusters):
+    """Thread counts worth trying on a phone, best guess first: all big cores, then only the
+    fastest groups (measured on one phone: 8 of 10 cores 30 tok/s, all 10 only 22)."""
+    big, _ = big_little(clusters)
+    out, n = [big] if big else [], 0
+    for _, little, cpus in clusters:
+        if little:
+            break
+        n += len(cpus)
+        if 2 <= n < big and n not in out:
+            out.append(n)
+    return out[:3]
+
+
+def llama_backends(prefix=None, server=None):
+    """llama.cpp GPU support installed next to llama-server (Termux: pkg install
+    llama-cpp-backend-vulkan or llama-cpp-backend-opencl)."""
+    prefix = prefix if prefix is not None else os.environ.get("PREFIX", "")
+    dirs = [os.path.join(prefix, "lib"), os.path.join(prefix, "bin")] if prefix else []
+    if server:
+        dirs.append(os.path.dirname(os.path.realpath(server)))
+    found = []
+    for name in ("vulkan", "opencl"):
+        if any(os.path.exists(os.path.join(d, f"libggml-{name}.so")) for d in dirs):
+            found.append(name)
+    return found
+
+
+# Android closes background apps when a foreground app needs memory, so what a phone can
+# give a model is more than MemAvailable shows. System and launcher keep about 45%.
+ANDROID_USABLE = 0.55
+ANDROID_RESERVE_SHARE = 0.12     # and leave this much (at least 1.5 GiB) so Termux is not closed
+
+
+def android_reserve(ram_total):
+    return max(int(1.5 * GiB), int(ram_total * ANDROID_RESERVE_SHARE))
+
+
+def detect_android(mi, root="/", getprop=None, cpuinfo=None):
+    """Hardware of an Android phone from /proc/meminfo (mi) and the system properties."""
+    getprop = getprop or _getprop
+    if cpuinfo is None:
+        cpuinfo = _read(os.path.join(root, "proc/cpuinfo"))
+    clusters = cpu_clusters(root, cpuinfo)
+    big, little = big_little(clusters)
+    if not big:
+        big = os.cpu_count() or 4
+    total = mi["MemTotal"]
+    now = mi.get("MemAvailable", mi.get("MemFree", 0))
+    maker = getprop("ro.product.manufacturer").capitalize()
+    model = getprop("ro.product.model")
+    device = model if model.lower().startswith(maker.lower()) else f"{maker} {model}".strip()
+    phone = Phone(device=device or "Android phone",
+                  soc=soc_name(getprop, cpuinfo), gpu=gpu_name(getprop, root),
+                  android=getprop("ro.build.version.release"),
+                  big_cores=big, little_cores=little,
+                  backends=llama_backends(server=shutil.which("llama-server")),
+                  ram_free_now=now)
+    hw = Hardware(total, max(now, int(total * ANDROID_USABLE)), mi.get("SwapFree", 0), big,
+                  ram_reserve=android_reserve(total), phone=phone)
+    hw.clusters = clusters
+    return hw
+
+
 def detect():
     system = platform.system()
     threads = physical_cores()
+    if is_android():
+        # no NVIDIA/AMD cards to look for; the phone's GPU shares its memory (see Phone)
+        return detect_android(_linux_meminfo())
     if system == "Linux":
         mi = _linux_meminfo()
         hw = Hardware(mi["MemTotal"], mi.get("MemAvailable", mi["MemFree"]),
@@ -177,8 +379,17 @@ def detect():
     return hw
 
 
-def manual(ram_gb, vram_gb=0.0, threads=8):
-    """Describe a hypothetical machine (to plan for someone else's computer)."""
+def manual(ram_gb, vram_gb=0.0, threads=8, phone=False):
+    """Describe a hypothetical machine (to plan for someone else's computer, or with
+    phone=True an Android phone with this much RAM)."""
+    if phone:
+        total = int(ram_gb * GiB)
+        usable = int(total * ANDROID_USABLE)
+        hw = Hardware(total, usable, 0, min(threads, 6), ram_reserve=android_reserve(total),
+                      phone=Phone(device=f"Android phone with {ram_gb:g} GB",
+                                  big_cores=min(threads, 6), ram_free_now=usable))
+        hw.manual = True
+        return hw
     hw = Hardware(int(ram_gb * GiB), int(ram_gb * 0.85 * GiB), 0, threads)
     if vram_gb:
         hw.gpus.append(GPU("manual GPU", int(vram_gb * GiB), int(vram_gb * GiB), "cuda"))
@@ -187,6 +398,8 @@ def manual(ram_gb, vram_gb=0.0, threads=8):
 
 
 def cpu_name():
+    if is_android():                     # ARM /proc/cpuinfo has no "model name"
+        return soc_name(cpuinfo=_read("/proc/cpuinfo")) or platform.machine()
     system = platform.system()
     try:
         if system == "Linux":
@@ -275,7 +488,6 @@ def machine_state(hw=None):
     state = {"ram_available": hw.ram_available,
              "vram_free": hw.vram_free if hw.gpus else 0}
     try:
-        import glob
         # The battery says best whether the laptop runs on it; AC/ADP* "online" misses
         # USB-C chargers (ucsi-source-psy-*).
         statuses = []
@@ -339,6 +551,9 @@ def performance_cores():
     only the performance cores). On a hybrid CPU, llama.cpp threads on the
     slow cores can hold the fast ones back (measured on an i9-13900H, 6P+8E, CPU only:
     6 threads 51 tok/s, 14 threads 17 tok/s), so `dofit probe` tries both counts."""
+    if is_android():
+        opts = thread_options(cpu_clusters(cpuinfo=_read("/proc/cpuinfo")))
+        return opts[1] if len(opts) > 1 else None
     if platform.system() == "Windows":
         try:
             classes = _windows_cores()
@@ -369,9 +584,11 @@ def physical_cores():
     for the same memory bandwidth (measured: 16 threads 17.0 tok/s vs 22 -> 13.1
     on a 16-core/22-thread Core Ultra 7 155H)."""
     system = platform.system()
+    if is_android():
+        big, _ = big_little(cpu_clusters(cpuinfo=_read("/proc/cpuinfo")))
+        return big or os.cpu_count() or 4
     try:
         if system == "Linux":
-            import glob
             cores = set()
             for d in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/topology"):
                 with open(f"{d}/physical_package_id") as f:

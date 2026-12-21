@@ -72,6 +72,15 @@ def next_context(n):
         if n < int(c) <= AUTO_GROW_MAX:
             return int(c)
     return None
+
+
+def context_args(choice, grown=None):
+    """`--ctx` for `dofit plan/run`: the number the user chose is used as is; with "auto", the
+    larger context the window switched to after this model ran out of room, if any."""
+    c = (choice or "").strip()
+    if c.isdigit():
+        return ["--ctx", c]
+    return ["--ctx", str(grown)] if grown else []
 SOURCES = [("hf", "Hugging Face"), ("local", "Downloaded"), ("file", "My own file")]
 BG, ACCENT, ACCENT_DARK = "#f5f6f8", "#5b4ef0", "#4537d6"     # the icon's blue-violet
 OWN_FILE_HINT = ("A GGUF file you downloaded or made yourself (a fine-tune, a merge, ...). "
@@ -252,6 +261,8 @@ class App:
         self.task = None                  # `dofit plan` / `dofit recommend` process
         self.ready_port = None
         self.running_ctx = None           # context of the running model, from `dofit run`
+        self.running_spec = None          # the model `dofit run` was started with
+        self.grown_ctx = None             # (model, context) after a restart with more room
         self._after_ready = None          # what to do when the restarted model is ready
         self.variants = []
         self.local_list = []
@@ -386,7 +397,8 @@ class App:
         opts.grid(row=2, column=0, sticky="ew", pady=(4, 0))
         ttk.Label(opts, text="Context (tokens):").pack(side="left")
         # "auto" starts at 8192; a model the window started is restarted with more when a
-        # chat or Test & fix runs out of room (up to AUTO_GROW_MAX). A number here is used as is.
+        # chat or Test & fix runs out of room (up to AUTO_GROW_MAX), for that model only, and
+        # the menu stays at "auto". A number chosen here is used as is.
         self.ctx_var = tk.StringVar(value="auto")
         ttk.Combobox(opts, textvariable=self.ctx_var, values=CONTEXTS, width=8).pack(
             side="left", padx=(4, 12))
@@ -731,9 +743,9 @@ class App:
             return None
         return path
 
-    def _ctx_args(self):
-        c = self.ctx_var.get().strip()
-        return ["--ctx", c] if c.isdigit() else []
+    def _ctx_args(self, spec=None):
+        grown = self.grown_ctx[1] if self.grown_ctx and self.grown_ctx[0] == spec else None
+        return context_args(self.ctx_var.get(), grown)
 
     def write_log(self, text):
         """Append dofit's output; a carriage return (download progress) rewrites the line."""
@@ -776,7 +788,7 @@ class App:
             def look(text):
                 seen.append(text)
                 self.show_disk(name, disk_label("".join(seen)))
-            self.run_task("plan", spec, *self._ctx_args(), look=look)
+            self.run_task("plan", spec, *self._ctx_args(spec), look=look)
 
     def recommend(self):
         text = self.search_var.get().strip()
@@ -803,6 +815,7 @@ class App:
             port = "8080"
         self.ready_port = None
         self.running_ctx = None
+        self.running_spec = spec
         self.stopping = False
         self._out_tail = ""
         self.local_name = self.spec_name(spec)
@@ -815,7 +828,7 @@ class App:
         self.update_target()
         self.server_gen += 1
         gen = self.server_gen
-        self.server = Proc(["run", spec, "--port", port, *self._ctx_args(), *small],
+        self.server = Proc(["run", spec, "--port", port, *self._ctx_args(spec), *small],
                            lambda t: self.ui(self._server_output, t, int(port), gen),
                            lambda code: self.ui(self._server_exit, code, gen))
 
@@ -1119,9 +1132,11 @@ class App:
         if not (new and self.running_ctx and self.ready_port and self.server
                 and self.server.running() and self.is_local()):
             return False
+        if self.ctx_var.get().strip().isdigit():      # the user chose the context: keep it
+            return False
         self.chat_write(f"The model ran out of room at {self.running_ctx} tokens. Restarting it "
                         f"with {new} tokens, then trying again ...\n", "hint")
-        self.ctx_var.set(str(new))
+        self.grown_ctx = (self.running_spec, new)     # this model only; the menu stays "auto"
         self._after_ready = then
         self.start(ask=False)
         return True
@@ -1343,6 +1358,10 @@ def main(argv=None):
         except OSError as e:
             sys.exit(f"cannot {'add' if a.shortcut else 'remove'} the shortcut: {e}")
         return 0
+    from .hardware import is_android
+    if is_android():
+        sys.exit("The Dofit window is for computers. On a phone, use `dofit run MODEL` and "
+                 "chat in the phone's browser at the address it shows.")
     if tk is None:
         sys.exit("The window needs tkinter, which this Python lacks. On Debian/Ubuntu: "
                  "sudo apt install python3-tk; on Fedora: sudo dnf install python3-tkinter. "

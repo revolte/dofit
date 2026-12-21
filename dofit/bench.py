@@ -24,6 +24,12 @@ MiB = 1024 ** 2
 SERVER_HINT = ("llama-server not found. Install llama.cpp (https://github.com/ggml-org/"
                "llama.cpp), put llama-server on PATH, or pass --server / set "
                "DOFIT_LLAMA_SERVER.")
+TERMUX_HINT = "llama-server not found. In Termux, install it with: pkg install llama-cpp"
+
+
+def server_hint():
+    from .hardware import is_android
+    return TERMUX_HINT if is_android() else SERVER_HINT
 
 
 def find_server(explicit=None):
@@ -34,7 +40,7 @@ def find_server(explicit=None):
                  *[os.path.normpath(os.path.expanduser(os.path.join(d, SERVER_EXE))) for d in LLAMA_DIRS]):
         if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
-    sys.exit(SERVER_HINT if not explicit else f"llama-server not found at {explicit}")
+    sys.exit(server_hint() if not explicit else f"llama-server not found at {explicit}")
 BUF_RE = re.compile(r"(\S+)\s+(model|KV|compute|RS) buffer size =\s*([\d.]+) MiB")
 PROMPT = ("Write a detailed, technical explanation of how virtual memory, paging and "
           "memory-mapped files work in a modern operating system. ") * 4

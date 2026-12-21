@@ -202,7 +202,7 @@ def read_bytes(pid):
     """How much of the model a loading llama-server has read, or None if unknown here.
     llama-server prints nothing while it loads (minutes for a big model from a slow disk)."""
     try:
-        if sys.platform.startswith("linux"):
+        if sys.platform.startswith("linux") or sys.platform == "android":
             return _read_bytes_linux(pid)
         if os.name == "nt":
             return _read_bytes_windows(pid)
@@ -286,6 +286,16 @@ def fetch(variant):
 
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+ANDROID_KILLED = ("Android stopped llama-server: it needed more memory than the phone gave it, "
+                  "or Termux went to the background. Close other apps and keep Termux open "
+                  "(`termux-wake-lock` keeps it running with the screen off), or try a smaller "
+                  "model or --ctx 2048.")
+
+
+def killed_by_android(returncode, hw):
+    """llama-server ended with SIGKILL on a phone: Android's memory or background-process
+    limits, not a llama.cpp error."""
+    return bool(getattr(hw, "phone", None)) and returncode == -getattr(signal, "SIGKILL", 9)
 
 
 def main(argv=None):
@@ -392,6 +402,9 @@ def main(argv=None):
 
     print(f"dofit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     free = f"RAM {gb(hw.ram_available)} free"
+    if hw.phone and hw.ram_available > hw.phone.ram_free_now:
+        free = (f"RAM {gb(hw.phone.ram_free_now)} free now, about {gb(hw.ram_available)} "
+                f"once Android closes background apps")
     if hw.gpus:
         free += f", GPU {gb(hw.vram_free)} free"
     print(f"  machine: {free}, {threads} threads | speed calibration: {planner.CAL['source']}")
@@ -461,6 +474,9 @@ def main(argv=None):
                 kind, server = found[0]
                 mtp = mtp and engines.supports_mtp(server)
                 continue
+            if killed_by_android(proc.returncode, hw):
+                print(ANDROID_KILLED)
+                return 1
             print("llama-server failed to start:\n" + failure[-1500:])
             return 1
         attempt += 1
@@ -492,6 +508,9 @@ def main(argv=None):
         print(f"Ready in {time.time() - t0:.0f} s: http://{host}:{a.port}  "
               f"(chat in the browser, or OpenAI-compatible API at /v1/chat/completions)")
         print("Press Ctrl+C to stop.", flush=True)
+        if hw.phone:
+            print("Keep Termux open while you chat; `termux-wake-lock` keeps it running "
+                  "with the screen off.", flush=True)
 
     def _stop(signum, frame):
         raise KeyboardInterrupt
@@ -502,7 +521,11 @@ def main(argv=None):
         signal.signal(signal.SIGHUP, _stop)
     signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
-        return proc.wait()
+        code = proc.wait()
+        if killed_by_android(code, hw):
+            print(ANDROID_KILLED)
+            return 1
+        return code
     except KeyboardInterrupt:
         print("\nStopping ...")
         proc.terminate()

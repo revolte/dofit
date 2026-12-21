@@ -2,6 +2,7 @@
 
 Usage:
   dofit plan  <model.gguf | ollama-name | hf:repo[:QUANT]> [--ctx N] [--ram GB --vram GB]
+                                                            [--ram GB --phone]
   dofit ollama            # plan Ollama's models (--apply MODEL: tuned copy)
   dofit hw                # show detected hardware
   dofit probe             # measure this machine's speed (~70 s)
@@ -132,7 +133,34 @@ def app_header():
     return hw
 
 
+def show_phone(ph, hw):
+    """The Android part of `dofit hw` (Termux)."""
+    android = f", Android {ph.android}" if ph.android else ""
+    print(f"Phone: {ph.device}{android}" + (f" | chip: {ph.soc}" if ph.soc else ""))
+    if getattr(hw, "manual", False):
+        print(f"RAM: {gb(hw.ram_total)} total, about {gb(hw.ram_available)} for a model "
+              f"({gb(planner.ram_reserve(hw))} kept free) | CPU threads: {hw.cpu_threads}")
+        return
+    cores = f"{ph.big_cores} big" + (f" + {ph.little_cores} small (not used)"
+                                     if ph.little_cores else "")
+    more = (f", about {gb(hw.ram_available)} for a model once Android closes background apps"
+            if hw.ram_available > ph.ram_free_now else "")
+    print(f"RAM: {gb(hw.ram_total)} total, {gb(ph.ram_free_now)} free now{more} "
+          f"({gb(planner.ram_reserve(hw))} kept free) | CPU cores: {cores}, "
+          f"{hw.cpu_threads} threads")
+    gpu = ph.gpu or "not identified"
+    if ph.backends:
+        print(f"GPU: {gpu}, shares the phone's memory. llama.cpp GPU support installed "
+              f"({', '.join(ph.backends)}): plans use the CPU, which is as fast for writing "
+              f"answers; to try the GPU add `-- -ngl 99` to `dofit run`")
+    else:
+        print(f"GPU: {gpu}, shares the phone's memory (plans use the CPU)")
+
+
 def show_hw(hw, warn=True):
+    if getattr(hw, "phone", None):
+        show_phone(hw.phone, hw)
+        return
     print(f"RAM: {gb(hw.ram_total)} total, {gb(hw.ram_available)} available | "
           f"CPU threads: {hw.cpu_threads}")
     for g in hw.gpus or []:
@@ -259,6 +287,7 @@ def _main(argv=None):
         sp.add_argument("--kv", choices=list(planner.KV_BYTES), default=None)
         sp.add_argument("--ram", type=float, help="plan for a machine with this RAM (GB)")
         sp.add_argument("--vram", type=float, default=0.0, help="...and this VRAM (GB)")
+        sp.add_argument("--phone", action="store_true", help="with --ram: an Android phone")
     sub.add_parser("hw", help=HELP["hw"])
     for name in SUBTOOLS:
         sub.add_parser(name, help=HELP[name], add_help=False)
@@ -274,7 +303,7 @@ def _main(argv=None):
     if path.startswith("hf:"):
         p, path = hf_profile(path)
     if a.ram:
-        hw = hardware.manual(a.ram, a.vram)
+        hw = hardware.manual(a.ram, a.vram, phone=a.phone)
     else:
         hw = hardware.detect()
         planner.load_calibration(hardware.machine_id(hw), hw)

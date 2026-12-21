@@ -35,6 +35,12 @@ MOE_UBATCH_EXTRA = 240 * 2**20   # GPU compute buffer growth: measured +144 / +2
 # keep ~150 MiB more as safety margin.
 GPU_RESERVE = 300 * MiB
 RAM_RESERVE = 1 * GiB     # leave something for the OS / other apps
+
+
+def ram_reserve(hw):
+    """RAM to leave free: more on a phone, where Android closes the app that uses too much."""
+    r = getattr(hw, "ram_reserve", None)
+    return RAM_RESERVE if r is None else r
 # Generation time per token = TOKEN_OVERHEAD + gpu_bytes/GPU_BW + cpu_bytes/CPU_BW.
 # Calibrated on RTX 4050 Laptop (192 GB/s peak) + Core Ultra 7 155H (LPDDR5x).
 TOKEN_OVERHEAD = 4.6e-3
@@ -236,7 +242,7 @@ def moe_cache_plan(p, hw, plan, vram_reserve=None):
         return None, f"only {max(0, cache) / GiB:.1f} GB of GPU memory left for the cache"
     c = evaluate(p, hw, p.n_slots, p.n_layers, plan.n_ctx, plan.kv_type,
                  n_ubatch=plan.n_ubatch, moe_cache=cache)
-    if c.disk_streaming or c.ram_bytes > max(0, hw.ram_available - RAM_RESERVE):
+    if c.disk_streaming or c.ram_bytes > max(0, hw.ram_available - ram_reserve(hw)):
         return None, ("with every expert in RAM, the model would not fit in free RAM, so missed "
                       "experts would come from disk")
     c.notes.append(f"expert cache: the GPU keeps the most recently used {cache / max(1, sum(p.layer_expert_bytes)):.0%} "
@@ -605,7 +611,7 @@ def evaluate(p, hw, ngl, n_cpu_moe, n_ctx, kv_type, gpu_bw=None, cpu_bw=None,
     gpu_total = (b["gpu_weights"] + b["gpu_kv"] + b["gpu_compute"] + b.get("gpu_rs", 0)
                  + b.get("gpu_moe_cache", 0))
     ram_total = b["cpu_weights"] + b["cpu_kv"] + b.get("cpu_rs", 0) + 64 * MiB
-    ram_free = max(0, hw.ram_available - RAM_RESERVE)
+    ram_free = max(0, hw.ram_available - ram_reserve(hw))
     # MoE experts are mmapped and paged in lazily: only the used ones need RAM.
     cpu_exp_bytes = sum(exp_cpu(i) for i in gpu_layers) + sum(
         p.layer_expert_bytes[i] for i in cpu_layers)
@@ -738,7 +744,7 @@ def make_plan(p, hw, n_ctx=None, kv_type=None, vram_reserve=None, **bw):
 
     candidates.sort(key=score)
     best = candidates[0]
-    over = best.ram_bytes - max(0, hw.ram_available - RAM_RESERVE)
+    over = best.ram_bytes - max(0, hw.ram_available - ram_reserve(hw))
     if best.disk_streaming and over > 0:
         best.breakdown["disk_bytes"] = int(min(over, p.total_bytes))
     if best.disk_streaming and p.is_moe:
@@ -755,6 +761,13 @@ def make_plan(p, hw, n_ctx=None, kv_type=None, vram_reserve=None, **bw):
                           "(slow). A smaller quant (e.g. Q3_K / IQ2) would fit.")
     if p.is_moe:
         best.notes.append(f"MoE: {p.n_expert_used}/{p.n_expert} experts active per token")
+    phone = getattr(hw, "phone", None)
+    if phone and not best.disk_streaming and \
+            best.ram_bytes > max(0, phone.ram_free_now - ram_reserve(hw)):
+        best.notes.append(
+            f"needs more than the {phone.ram_free_now / 1e9:.1f} GB free right now: Android "
+            "closes background apps to make room. Close the ones you need first, and keep "
+            "Termux open while the model runs.")
     return best, candidates
 
 

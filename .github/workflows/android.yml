@@ -1,0 +1,43 @@
+name: android
+
+# The phone app (android/), whenever it changes: its logic tests on a plain JVM, the whole app
+# compiled against Android's API, and the real chat engine built for 64-bit ARM and run through
+# an emulator (qemu) with a tiny random model. The same as android/tools/test.sh on a computer.
+on:
+  push:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Android app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the ARM emulator, Android's API and the tiny model's tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static android-sdk-platform-23
+          python3 -m pip install numpy pyyaml
+      # llama.cpp's source and the engine build: about 4 minutes the first time
+      - uses: actions/cache@v4
+        with:
+          path: android/build/engine
+          key: android-engine-${{ hashFiles('android/engine/**', 'android/tools/build-engine.sh') }}
+      - name: Build the chat engine (the basic ARM build)
+        run: VARIANTS=v8 sh android/tools/build-engine.sh
+      - name: Run the tests
+        run: sh android/tools/test.sh

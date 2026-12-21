@@ -130,31 +130,119 @@ wrong value, fix that test. Reply with {what} (complete files, not only the chan
 NO_ROOM = ("the AI used all its room while thinking and wrote no answer (the context is too small for "
            "this task: start the model with a larger context, e.g. 16384)")
 
-# Runs inside the temporary folder: imports the tests, calls every test_ function, and prints a
-# JSON summary as the last line. Module-level asserts count as one test.
-HARNESS = r'''
-import json, sys, traceback
+# Runs inside the temporary folder: imports the tests, runs every test_ function and every test
+# class (unittest.TestCase, or a plain class like pytest's), and prints a JSON summary as the last
+# line. Module-level asserts count as one test. A test that calls sys.exit() fails on its own and
+# the others still run; a test class with no tests in it is a failure, not a pass.
+HARNESS = r"""
+import asyncio, inspect, json, sys, traceback, unittest
 sys.path.insert(0, ".")
 passed, failed, lines = 0, [], []
+
+
+def line_of(obj):
+    try:
+        return inspect.getsourcelines(obj)[1]
+    except (OSError, TypeError):
+        return 0
+
+
+def fail(name, e):
+    failed.append(name)
+    if isinstance(e, SystemExit):
+        lines.append(f"FAILED {name}: the test called sys.exit({e.code!r}), which ends the test run; "
+                     "call the code and check its result with assert instead")
+        return
+    tb = traceback.extract_tb(e.__traceback__)
+    where = f"  (line {tb[-1].lineno}: {tb[-1].line})" if tb else ""
+    lines.append(f"FAILED {name}: {type(e).__name__}: {e}{where}")
+
+
+def call(fn):
+    out = fn()
+    if inspect.iscoroutine(out):          # async def test_...
+        asyncio.run(out)
+
+
+def run(name, fn):
+    global passed
+    try:
+        call(fn)
+        passed += 1
+    except (Exception, SystemExit) as e:
+        fail(name, e)
+
+
+def run_testcase(cls):
+    global passed
+    for case in unittest.defaultTestLoader.loadTestsFromTestCase(cls):
+        name = f"{cls.__name__}.{case._testMethodName}"
+        result = unittest.TestResult()
+        case.run(result)
+        bad = result.errors + result.failures + [(c, "unexpected success") for c in result.unexpectedSuccesses]
+        if not bad:
+            if not result.skipped:
+                passed += 1
+            continue
+        failed.append(name)
+        text = bad[0][1].strip().splitlines()
+        at = [l.strip().split(", ", 1)[-1] for l in text if "test_solution.py" in l]
+        lines.append(f"FAILED {name}: {text[-1] if text else 'failed'}" + (f"  ({at[-1]})" if at else ""))
+
+
+def hook(obj, name, meth):
+    h = getattr(obj, name, None)
+    if h is None:
+        return
+    try:
+        h(meth)                            # pytest: setup_method(self, method)
+    except TypeError:
+        h()
+
+
+def run_class(cls):                       # as pytest runs it: a new object for every test_ method
+    methods = sorted((line_of(m), n) for n, m in vars(cls).items() if n.startswith("test") and callable(m))
+    for _, n in methods:
+        def one(n=n):
+            obj = cls()
+            meth = getattr(obj, n)
+            hook(obj, "setup_method", meth)
+            try:
+                call(meth)
+            finally:
+                hook(obj, "teardown_method", meth)
+        run(f"{cls.__name__}.{n}", one)
+
+
 try:
     import test_solution as T
-    names = [n for n in dir(T) if n.startswith("test") and callable(getattr(T, n))]
-    if not names:
-        passed = 1
-    for n in sorted(names, key=lambda n: getattr(getattr(T, n), "__code__", None).co_firstlineno if hasattr(getattr(T, n), "__code__") else 0):
-        try:
-            getattr(T, n)()
-            passed += 1
-        except Exception as e:
-            failed.append(n)
-            tb = traceback.extract_tb(e.__traceback__)[-1]
-            lines.append(f"FAILED {n}: {type(e).__name__}: {e}  (line {tb.lineno}: {tb.line})")
+    found = []
+    for n in dir(T):
+        obj = getattr(T, n)
+        if inspect.isclass(obj):
+            # only classes written in the tests (not unittest.TestCase itself, or imported ones)
+            if n.lower().startswith("test") and obj.__module__ == T.__name__:
+                found.append((line_of(obj), n, obj))
+        elif n.startswith("test") and callable(obj):
+            found.append((line_of(obj), n, obj))
+    for _, n, obj in sorted(found, key=lambda f: (f[0], f[1])):
+        if inspect.isclass(obj) and issubclass(obj, unittest.TestCase):
+            run_testcase(obj)
+        elif inspect.isclass(obj):
+            run_class(obj)
+        else:
+            run(n, obj)
+    if not found:
+        passed = 1                         # module-level asserts only, and they passed
+    elif passed == 0 and not failed:
+        failed.append("no tests")
+        lines.append("No tests ran: the test classes contain no methods named test_...")
 except BaseException as e:
     failed.append("loading the modules")
     lines.append("ERROR while loading solution.py / test_solution.py:\n" + traceback.format_exc(limit=3))
 print("\n".join(lines))
 print(json.dumps({"passed": passed, "failed": failed}))
-'''
+"""
 
 
 # JavaScript: test() collects the tests, then they run one by one (async ones too).
@@ -254,8 +342,13 @@ def tool_for(lang):
 
 
 def missing_tool_message(lang):
-    need = {"javascript": "Node.js (https://nodejs.org)", "c": "a C compiler (gcc: sudo apt install gcc)",
-            "cpp": "a C++ compiler (g++: sudo apt install g++)"}[lang]
+    from .hardware import is_android
+    if is_android():                   # Termux on a phone: its own packages
+        need = {"javascript": "Node.js (pkg install nodejs)", "c": "a C compiler (pkg install clang)",
+                "cpp": "a C++ compiler (pkg install clang)"}[lang]
+    else:
+        need = {"javascript": "Node.js (https://nodejs.org)", "c": "a C compiler (gcc: sudo apt install gcc)",
+                "cpp": "a C++ compiler (g++: sudo apt install g++)"}[lang]
     return f"{LANG_NAMES[lang]} needs {need}, which is not installed on this PC."
 
 
