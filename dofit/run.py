@@ -211,11 +211,17 @@ def read_bytes(pid):
     return None
 
 
-def load_line(done, total, secs):
-    """The progress line `dofit run` prints while the model loads (the window reads it)."""
+def load_line(done, total, secs, short=False):
+    """The progress line `dofit run` prints while the model loads (the window reads it);
+    `short` for a narrow terminal."""
     if done is None or total <= 0:
-        return f"  loading the model ... {secs:.0f} s"
+        return f" loading ... {secs:.0f} s" if short else f"  loading the model ... {secs:.0f} s"
+    # the bytes read also count the program's own libraries (Termux's llama.cpp is not one
+    # file): never show more read than the model's size ("0.7 of 0.6 GB")
+    done = min(done, total)
     pct = min(99, int(done * 100 / total))
+    if short:
+        return f" loading {pct}%, {secs:.0f} s"
     return f"  loading the model: {pct}% ({done / 1e9:.1f} of {total / 1e9:.1f} GB), {secs:.0f} s"
 
 
@@ -239,9 +245,11 @@ def launch(cmd, log_path, port, host, timeout=900, env=None, model_bytes=0, out=
                 base = got if base is None else min(base, got)   # the program itself
                 # never backwards: pages already copied to the GPU can be dropped again
                 got = peak = max(peak, got - base)
-            line = load_line(got, model_bytes, time.time() - t0)
+            secs = time.time() - t0
+            line = hf.fit_line(out, load_line(got, model_bytes, secs) + "   ",
+                               load_line(got, model_bytes, secs, short=True) + " ")
             if line != shown:
-                out.write("\r" + line + "   ")
+                out.write("\r" + line)
                 out.flush()
                 shown = line
         elif shown:

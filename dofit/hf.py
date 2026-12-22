@@ -362,6 +362,24 @@ def _existing_copy(repo, path, size):
     return None
 
 
+def term_width(out):
+    """Columns of the terminal `out` writes to, or None when it is not a terminal (a pipe:
+    the window reads the full progress lines from there)."""
+    try:
+        if out.isatty():
+            return os.get_terminal_size(out.fileno()).columns
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+def fit_line(out, line, short):
+    """`line`, or `short` when the terminal is too narrow for it (a phone in Termux): "\r"
+    only rewrites the last screen row, so a wrapped progress line leaves a trail of copies."""
+    cols = term_width(out)
+    return short if cols is not None and len(line) >= cols else line
+
+
 def _fmt_time(sec):
     sec = int(sec)
     return f"{sec // 3600}h{sec % 3600 // 60:02d}m" if sec >= 3600 else f"{sec // 60}m{sec % 60:02d}s"
@@ -429,9 +447,11 @@ def download(variant, out=None, chunk=1 << 20):
                                 cur = done + got
                                 rate = fetched / max(0.1, now - t0)
                                 left = (total - cur) / rate if rate > 0 else 0
-                                out.write(f"\r  downloading {cur / 1e9:.2f} / {total / 1e9:.2f} GB "
-                                          f"({cur * 100 // max(1, total)}%), {rate / 1e6:.0f} MB/s, "
-                                          f"{_fmt_time(left)} left   ")
+                                pct = cur * 100 // max(1, total)
+                                line = (f"  downloading {cur / 1e9:.2f} / {total / 1e9:.2f} GB "
+                                        f"({pct}%), {rate / 1e6:.0f} MB/s, {_fmt_time(left)} left   ")
+                                short = f" {cur / 1e9:.2f}/{total / 1e9:.2f} GB {pct}% {_fmt_time(left)} "
+                                out.write("\r" + fit_line(out, line, short))
                                 out.flush()
                 err = None
             except urllib.error.HTTPError as e:

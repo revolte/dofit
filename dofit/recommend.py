@@ -38,6 +38,13 @@ SMALL_MODELS = ["unsloth/Qwen3.5-9B-GGUF", "unsloth/Qwen3.5-4B-GGUF", "unsloth/Q
                 "unsloth/gemma-4-E2B-it-GGUF", "ibm-granite/granite-4.0-h-tiny-GGUF",
                 "unsloth/Ministral-3-3B-Instruct-2512-GGUF", "unsloth/Phi-4-mini-instruct-GGUF"]
 SHOW_SMALL = 3
+# On a phone the most downloaded list is mostly models far too big (reading their headers took
+# 286 MiB of mobile data on a Galaxy S24 Ultra): check only these, unless --search or --repo.
+# Includes the Android app's own list.
+PHONE_MODELS = SMALL_MODELS + ["unsloth/Qwen3-4B-Instruct-2507-GGUF", "bartowski/Llama-3.2-3B-Instruct-GGUF",
+                               "unsloth/Qwen3-1.7B-GGUF", "bartowski/Llama-3.2-1B-Instruct-GGUF",
+                               "unsloth/gemma-3-1b-it-GGUF", "Qwen/Qwen3-0.6B-GGUF"]
+SHOW_PHONE = 6
 MODIFIED = ("abliterat", "uncensor", "heretic", "jailbr", "nsfw", "erotic", "rp-")
 
 
@@ -51,20 +58,21 @@ def source(repo):
     return "trusted" if owner in TRUSTED else "other"
 
 
-def small_models(search, found):
-    """SMALL_MODELS to check besides `found`; with a search text, those whose name has its words."""
+def small_models(search, found, models=None):
+    """SMALL_MODELS (or `models`) to check besides `found`; with a search text, those whose
+    name has its words."""
     words = (search or "").lower().split()
     have = {r.lower() for r in found}
-    return [r for r in SMALL_MODELS
+    return [r for r in (models or SMALL_MODELS)
             if r.lower() not in have and all(w in r.lower() for w in words)]
 
 
-def keep_small(results, small):
+def keep_small(results, small, show=SHOW_SMALL):
     """Drop the added small models that do not run well here, and all but the largest few."""
     def runs(r):
         return "plan" in r and not r.get("too_slow") and not r.get("low_quality")
     ok = sorted((r for r in results if r["repo"] in small and runs(r)),
-                key=lambda r: -r["profile"].n_params_b)[:SHOW_SMALL]
+                key=lambda r: -r["profile"].n_params_b)[:show]
     return [r for r in results if r["repo"] not in small or "error" in r or r in ok]
 
 
@@ -200,11 +208,14 @@ def main(argv=None):
         else:
             where = (f"this machine ({hw.ram_available / GB:.1f} GB RAM free"
                      + (f", GPU {hw.vram_free / GB:.1f} GB free" if hw.gpus else ", no GPU") + ")")
+    phone_only = hw.phone is not None and not a.repo and not a.search
     try:
-        repos = a.repo or hf.search_repos(a.search, a.limit)
+        repos = a.repo or ([] if phone_only else hf.search_repos(a.search, a.limit))
     except (urllib.error.URLError, OSError) as e:
         sys.exit(f"cannot reach Hugging Face: {e}")
-    small = [] if a.repo else small_models(a.search, repos)
+    small = [] if a.repo else small_models(a.search, repos, PHONE_MODELS if hw.phone else None)
+    if phone_only:
+        print("On a phone: checking small models only (--search NAME to look at others).")
     repos = list(repos) + small
     print(f"Checking {len(repos)} model repos for {where}; context {a.ctx}, "
           f"at least {a.min_speed:g} tok/s ...", flush=True)
@@ -220,7 +231,7 @@ def main(argv=None):
             print(f"\r  {i}/{len(repos)} checked", end="", flush=True)
     print()
 
-    results = keep_small(results, small)
+    results = keep_small(results, small, SHOW_PHONE if hw.phone else SHOW_SMALL)
     good = [r for r in results if "plan" in r and not r.get("too_slow")
             and not r.get("low_quality")]
     good.sort(key=lambda r: rank_key(r, a.sort))
