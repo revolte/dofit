@@ -45,6 +45,9 @@ public class Tests {
         visible();
         markdown();
         engine(tiny, engineCmd);
+        if (System.getProperty("qwen4") != null) {
+            check(engineLoads(System.getProperty("qwen4"), engineCmd), "engine loads a model with Qwen4's tokenizer");
+        }
 
         System.out.println(failures == 0 ? "all tests passed" : failures + " test(s) failed");
         System.exit(failures == 0 ? 0 : 1);
@@ -144,6 +147,8 @@ public class Tests {
         check(small.fit == Planner.Fit.GOOD && small.ctx == 4096, "Qwen3 1.7B fits well on 8 GB: " + small.fitLabel());
         Planner.Plan big = Planner.plan(phoneWith(4, 1.2, false), s.get(5).size, s.get(5).kvPerToken, s.get(5).ctxTrain, 0);
         check(big.fit == Planner.Fit.NO, "Qwen3 4B does not fit a 4 GB phone: " + big.fitLabel());
+        check(big.note.startsWith("Too big for this phone: it needs about ") && big.note.endsWith("so it will not load."),
+                "too big: the note says how much memory it needs: " + big.note);
         Planner.Plan mid = Planner.plan(phoneWith(6, 2, false), s.get(4).size, s.get(4).kvPerToken, s.get(4).ctxTrain, 0);
         check(mid.ctx < 4096 || mid.fit != Planner.Fit.GOOD, "Llama 3B on 6 GB is not an easy fit: " + mid.fitLabel() + " ctx " + mid.ctx);
         check(small.tokLow < small.tokS && small.tokS < small.tokHigh && !small.measured, "guessed speed range");
@@ -199,6 +204,8 @@ public class Tests {
                 + "{\"type\":\"file\",\"path\":\"MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf\",\"size\":5},"
                 + "{\"type\":\"file\",\"path\":\"Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf\",\"size\":5}]";
         check(Hub.parseFiles("a/b", helpers).isEmpty(), "helper files are not offered as chat models");
+        check(Hub.isHelper("mtp-qwen4-35b-a3b-bf16.gguf") && !Hub.isHelper("qwen4-35b-a3b-q4_k_m.gguf"),
+                "an imported MTP file is recognised as a helper file");
         check(Hub.parseFiles("a/b", "[{\"type\":\"file\",\"path\":\"Qwen3.6-35B-A3B-MTP-UD-IQ4_NL.gguf\",\"size\":5}]")
                 .size() == 1, "a full model with MTP in its name is kept");
         check(Hub.parseSearch("[{\"id\":\"a/b-GGUF\"},{\"id\":\"c/d\"}]").size() == 2, "search results");
@@ -421,6 +428,46 @@ public class Tests {
         long given = same ? live[0].given : -1;
         check(same && given < 2 * full.length(), "long answer: " + given
                 + " characters laid out in all instead of " + before + " (answer: " + full.length() + ")");
+    }
+
+    /** True when the engine loads the model (and then quits); prints why when it doesn't. */
+    static boolean engineLoads(String gguf, List<String> prefix) throws Exception {
+        final CountDownLatch over = new CountDownLatch(1);
+        final AtomicBoolean ready = new AtomicBoolean();
+        final StringBuilder why = new StringBuilder();
+        Engine e = new Engine();
+        List<String> cmd = new ArrayList<String>(prefix);
+        cmd.addAll(Arrays.asList("-m", gguf, "-c", "512", "-t", "2"));
+        e.start(cmd, new Engine.Listener() {
+            public void onReady(int nCtx, int threads, long loadMs, String desc) {
+                ready.set(true);
+                over.countDown();
+            }
+
+            public void onToken(String t) {
+            }
+
+            public void onDone(Engine.Stats s) {
+            }
+
+            public void onInfo(String t) {
+            }
+
+            public void onError(String t) {
+                why.append(t).append('\n');
+            }
+
+            public void onExit(int code, boolean wasReady, String tail) {
+                why.append(tail);
+                over.countDown();
+            }
+        });
+        over.await(120, TimeUnit.SECONDS);
+        e.stop();
+        if (!ready.get()) {
+            System.out.println("  " + why.toString().trim().replace("\n", "\n  "));
+        }
+        return ready.get();
     }
 
     static void engine(String tiny, List<String> prefix) throws Exception {

@@ -96,7 +96,7 @@ final class Hub {
 
     /** Files that only help a full model (faster replies, quantizing) and cannot chat alone.
      *  Only the start of the name counts: "Qwen3.6-35B-A3B-MTP-Q4.gguf" is a full model. */
-    private static boolean isHelper(String lowPath) {
+    static boolean isHelper(String lowPath) {
         String file = lowPath.substring(lowPath.lastIndexOf('/') + 1);
         return lowPath.contains("mmproj") || file.startsWith("mtp-") || file.startsWith("dflash-")
                 || file.startsWith("draft-") || file.startsWith("imatrix");

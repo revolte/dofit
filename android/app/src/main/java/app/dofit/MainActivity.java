@@ -210,8 +210,11 @@ public class MainActivity extends Activity {
         if (!plan.speedLabel().isEmpty()) {
             c.addView(Ui.text(this, plan.speedLabel(), 13, Ui.TEXT, false));
         }
+        if (m.repo.isEmpty() && Hub.isHelper(m.file.toLowerCase(Locale.US))) {
+            c.addView(Ui.text(this, ChatActivity.HELPER_NOTE, 13, Ui.NO, false));
+        }
         if (!plan.note.isEmpty()) {
-            c.addView(Ui.text(this, plan.note, 13, Ui.TIGHT, false));
+            c.addView(Ui.text(this, plan.note, 13, plan.fit == Planner.Fit.NO ? Ui.NO : Ui.TIGHT, false));
         }
         c.addView(Ui.text(this, src, 12, Ui.DIM, false));
 
@@ -528,6 +531,25 @@ public class MainActivity extends Activity {
             toast("Pick a .gguf model file.");
             return;
         }
+        if (Hub.isHelper(name.toLowerCase(Locale.US))) {
+            final String n = name;
+            final long sz = size;
+            new AlertDialog.Builder(this)
+                    .setTitle("Import " + name + "?")
+                    .setMessage(ChatActivity.HELPER_NOTE)
+                    .setPositiveButton("Import anyway", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            importFile(uri, n, sz);
+                        }
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
+        importFile(uri, name, size);
+    }
+
+    private void importFile(final Uri uri, String name, long size) {
         final Hub.Model m = new Hub.Model(name.replaceAll("(?i)\\.gguf$", ""), "", name, size, 0, 0, "", false);
         final File dest = store.fileFor(m);
         if (size > 0 && new StatFs(dest.getParent()).getAvailableBytes() < size + 200L * 1024 * 1024) {

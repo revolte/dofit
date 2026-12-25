@@ -79,6 +79,11 @@ final class Planner {
         if (p.fit == Fit.TIGHT) {
             p.note = "Larger than Dofit plans for on this phone. It may load, or Android may close it.";
         }
+        if (p.fit == Fit.NO) {
+            p.note = "Too big for this phone: it needs about " + gb(p.need) + " of memory, more than Android "
+                    + "leaves for one app" + (phone.ramTotal > 0 ? " (the phone has " + gb(phone.ramTotal) + " in all)" : "")
+                    + ", so it will not load.";
+        }
         // Each new token reads the whole model and the conversation memory once.
         double bytesPerToken = fileSize + kvPerToken * Math.min(p.ctx, 1024);
         p.measured = measuredBw > 0;

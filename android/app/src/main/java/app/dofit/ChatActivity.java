@@ -56,6 +56,11 @@ public class ChatActivity extends Activity implements Engine.Listener {
     private int variantIndex;
     private String lastSpeed = "";
     private boolean closing;
+    private boolean warned;
+
+    /** For a file whose name says it only helps a full model (Hub.isHelper). */
+    static final String HELPER_NOTE = "This file's name says it is a helper file (for faster replies or for "
+            + "pictures), not a chat model, so it can't chat by itself. Use the full model's file instead.";
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -132,6 +137,15 @@ public class ChatActivity extends Activity implements Engine.Listener {
         cmd.add(String.valueOf(plan.ctx));
         cmd.add("-t");
         cmd.add(String.valueOf(cpu.threads));
+        if (!warned) {
+            warned = true;
+            if (Hub.isHelper(model.file.toLowerCase(Locale.US))) {
+                addNote(HELPER_NOTE);
+            }
+            if (plan.fit == Planner.Fit.NO) {
+                addNote(plan.note);
+            }
+        }
         setBusy(true);
         status.setText("Loading " + model.title + "…");
         try {
