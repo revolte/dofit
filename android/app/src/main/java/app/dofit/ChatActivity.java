@@ -7,7 +7,7 @@ import android.graphics.Paint;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.SpannableStringBuilder;
+import android.text.Editable;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.LeadingMarginSpan;
@@ -49,6 +49,8 @@ public class ChatActivity extends Activity implements Engine.Listener {
     private Button send;
 
     private TextView replyView;
+    private Markdown.Live replyLive;        // shows the reply in replyView as it grows
+    private boolean drawQueued;
     private final StringBuilder replyRaw = new StringBuilder();
     private List<String> variants;
     private int variantIndex;
@@ -161,24 +163,42 @@ public class ChatActivity extends Activity implements Engine.Listener {
         ui.post(new Runnable() {
             public void run() {
                 replyRaw.append(text);
-                if (replyView != null) {
-                    replyView.setText(styled(Engine.visibleReply(replyRaw.toString())));
-                    scrollDown();
+                // tokens that came while the screen was busy are shown together
+                if (!drawQueued) {
+                    drawQueued = true;
+                    ui.post(drawReply);
                 }
             }
         });
     }
 
+    /** Shows the reply so far. Only its end changes in the bubble, so a long answer doesn't make
+     *  each new token slower to show (before, the whole answer was styled and laid out again). */
+    private final Runnable drawReply = new Runnable() {
+        public void run() {
+            drawQueued = false;
+            if (replyView == null || replyRaw.length() == 0) {
+                return;
+            }
+            if (replyLive == null) {
+                replyLive = new Markdown.Live(new Bubble(replyView));
+            }
+            replyLive.update(Engine.visibleReply(replyRaw.toString()));
+            scrollDown();
+        }
+    };
+
     @Override
     public void onDone(final Engine.Stats s) {
         ui.post(new Runnable() {
             public void run() {
+                drawReply.run();        // tokens still waiting to be shown
                 if (replyView != null && replyRaw.length() == 0) {
                     replyView.setText(s.stopped ? "(stopped)" : "(no answer)");
                 } else if (replyView != null) {
                     addCopyButtons(Engine.visibleReply(replyRaw.toString()));
                 }
-                replyView = null;
+                endReply();
                 if (s.genTokens >= 16 && !s.stopped && s.genTokS > 0) {
                     store.addMeasurement(Planner.bandwidthFrom(s.genTokS, model.size, model.kvPerToken, s.ctxUsed));
                 }
@@ -207,8 +227,9 @@ public class ChatActivity extends Activity implements Engine.Listener {
     public void onError(final String text) {
         ui.post(new Runnable() {
             public void run() {
+                drawReply.run();
                 addNote("Error: " + text);
-                replyView = null;
+                endReply();
                 setBusy(false);
             }
         });
@@ -228,7 +249,7 @@ public class ChatActivity extends Activity implements Engine.Listener {
                     startEngine();
                     return;
                 }
-                replyView = null;
+                endReply();
                 String why = Engine.exitReason(code, ready);
                 showError(why + (tail.isEmpty() ? "" : "\n\nDetails: " + lastLines(tail, 3)) + "\n\nTap Restart to load it again.");
             }
@@ -264,6 +285,7 @@ public class ChatActivity extends Activity implements Engine.Listener {
         input.setText("");
         addBubble(text, true);
         replyRaw.setLength(0);
+        replyLive = null;
         replyView = addBubble("…", false);
         status.setText(model.title + " · reading your message…");
         engine.ask(text);
@@ -288,47 +310,60 @@ public class ChatActivity extends Activity implements Engine.Listener {
     }
 
     private static final int CODE_BG = Color.parseColor("#16191D");
-    private static final int X = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
 
-    /** A reply with its Markdown shown as formatting: code blocks in a monospaced font on a darker
-     *  background (without the ``` lines), `inline code` monospaced, **bold** bold. */
-    private CharSequence styled(String s) {
-        SpannableStringBuilder b = new SpannableStringBuilder();
-        int pad = Ui.dp(this, 8);
-        for (Markdown.Part p : Markdown.parse(s)) {
-            int start = b.length();
-            if (p.kind == Markdown.CODE_BLOCK) {
-                if (start > 0 && b.charAt(start - 1) != '\n') {
-                    b.append('\n');
-                    start++;
-                }
-                if (!p.lang.isEmpty()) {
-                    b.append(p.lang).append('\n');
-                    b.setSpan(new ForegroundColorSpan(Ui.DIM), start, b.length(), X);
-                    b.setSpan(new RelativeSizeSpan(0.8f), start, b.length(), X);
-                    start = b.length();
-                }
-                b.append(p.text.isEmpty() ? " " : p.text);
-                int end = b.length();
-                b.setSpan(new Mono(), start, end, X);
-                b.setSpan(new RelativeSizeSpan(0.75f), start, end, X);
-                b.setSpan(new CodeBackground(CODE_BG), start, end, X);
-                b.setSpan(new LeadingMarginSpan.Standard(pad), start, end, X);
-                b.append('\n');
+    private void endReply() {
+        replyView = null;
+        replyLive = null;
+    }
+
+    /** A reply's bubble, for Markdown.Live: its Markdown shown as formatting, with code blocks in
+     *  a monospaced font on a darker background (without the ``` lines), `inline code` monospaced
+     *  and **bold** bold. The text is edited in place, so the bubble's layout is redone only from
+     *  the first changed line. */
+    private final class Bubble implements Markdown.Target {
+        private final Editable text;
+
+        Bubble(TextView t) {
+            t.setText("", TextView.BufferType.EDITABLE);
+            text = (Editable) t.getText();
+        }
+
+        public void replace(int start, int end, CharSequence s) {
+            text.replace(start, end, s);
+        }
+
+        public Object add(int style, int start, int end) {
+            Object[] spans;
+            if (style == Markdown.S_LANG) {
+                spans = new Object[]{new ForegroundColorSpan(Ui.DIM), new RelativeSizeSpan(0.8f)};
+            } else if (style == Markdown.S_BLOCK) {
+                spans = new Object[]{new Mono(), new RelativeSizeSpan(0.75f), new CodeBackground(CODE_BG),
+                        new LeadingMarginSpan.Standard(Ui.dp(ChatActivity.this, 8))};
+            } else if (style == Markdown.S_CODE) {
+                spans = new Object[]{new Mono(), new ForegroundColorSpan(Ui.ACCENT)};
             } else {
-                b.append(p.text);
-                if (p.kind == Markdown.CODE) {
-                    b.setSpan(new Mono(), start, b.length(), X);
-                    b.setSpan(new ForegroundColorSpan(Ui.ACCENT), start, b.length(), X);
-                } else if (p.kind == Markdown.BOLD) {
-                    b.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), start, b.length(), X);
+                spans = new Object[]{new StyleSpan(android.graphics.Typeface.BOLD)};
+            }
+            move(spans, start, end);
+            return spans;
+        }
+
+        /** The styles grow with text typed at their end (SPAN_EXCLUSIVE_INCLUSIVE), so a code block
+         *  still being written already covers its new line when that line is laid out; a style only
+         *  set again changes nothing, because moving a font style lays out its whole range again. */
+        public void move(Object made, int start, int end) {
+            for (Object o : (Object[]) made) {
+                if (text.getSpanStart(o) != start || text.getSpanEnd(o) != end) {
+                    text.setSpan(o, start, end, Spanned.SPAN_EXCLUSIVE_INCLUSIVE);
                 }
             }
         }
-        while (b.length() > 0 && b.charAt(b.length() - 1) == '\n') {
-            b.delete(b.length() - 1, b.length());
+
+        public void remove(Object made) {
+            for (Object o : (Object[]) made) {
+                text.removeSpan(o);
+            }
         }
-        return b;
     }
 
     /** The monospaced font, set directly: on some phones (Samsung) the "monospace" family name
@@ -490,7 +525,7 @@ public class ChatActivity extends Activity implements Engine.Listener {
                 engine.stopReply();
             }
             messages.removeAllViews();
-            replyView = null;
+            endReply();
             engine.setSystem(systemPrompt());
             addNote(item.getItemId() == 2
                     ? (store.thinking() ? "The model now thinks before answering. New chat started."
