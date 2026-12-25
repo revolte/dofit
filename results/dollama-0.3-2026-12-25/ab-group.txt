@@ -1,0 +1,4 @@
+A code 64.6 / text 58.0 / history 57.4 / list 60.6 | quiz 29/30 in 127 s | Dollama 0.3.0 | 
+K code 70.2 / text 57.0 / history 58.6 / list 58.2 | quiz 27/30 in 118 s | Dollama 0.3.0 | 
+K code 69.0 / text 56.6 / history 59.1 / list 58.6 | quiz 27/30 in 120 s | Dollama 0.3.0 | 
+A code 65.6 / text 56.8 / history 56.4 / list 58.2 | quiz 29/30 in 127 s | Dollama 0.3.0 | 
