@@ -280,6 +280,147 @@ public class Tests {
         check(blocks.size() == 2 && blocks.get(1).text.equals("ls"), "copy buttons only for code blocks with code");
         check(Markdown.copyLabel(blocks.get(0), 0, 2).equals("Copy python code 1")
                 && Markdown.copyLabel(Markdown.parse("```\nx\n```").get(0), 0, 1).equals("Copy code"), "copy button labels");
+
+        markdownShown();
+    }
+
+    /** Stands in for a reply's bubble: the text and its styles, as Markdown.Live edits them. */
+    static final class FakeBubble implements Markdown.Target {
+        final StringBuilder text = new StringBuilder();
+        final List<int[]> spans = new ArrayList<int[]>();     // style, start, end
+        boolean bad;
+
+        public void replace(int start, int end, CharSequence s) {
+            bad |= start < 0 || start > end || end > text.length();
+            text.replace(start, end, s.toString());
+            for (int[] sp : spans) {
+                bad |= sp[1] >= start;                      // Live removes these first
+                if (sp[2] >= start) {                       // a style at the end grows with the text,
+                    sp[2] = start + s.length();             // as in the app's bubble
+                }
+            }
+        }
+
+        public Object add(int style, int start, int end) {
+            int[] sp = {style, start, end};
+            bad |= start >= end || end > text.length();
+            spans.add(sp);
+            return sp;
+        }
+
+        public void move(Object made, int start, int end) {
+            int[] sp = (int[]) made;
+            bad |= !spans.contains(sp) || start >= end || end > text.length();
+            sp[1] = start;
+            sp[2] = end;
+        }
+
+        public void remove(Object made) {
+            bad |= !spans.remove(made);
+        }
+
+        /** True when it shows exactly what render() shows for the whole reply. */
+        boolean shows(String reply) {
+            StringBuilder want = new StringBuilder();
+            List<Markdown.Span> wantSpans = new ArrayList<Markdown.Span>();
+            Markdown.render(reply, want, wantSpans);
+            if (bad || !want.toString().equals(text.toString()) || wantSpans.size() != spans.size()) {
+                return false;
+            }
+            List<String> a = new ArrayList<String>(), b = new ArrayList<String>();
+            for (Markdown.Span w : wantSpans) {
+                a.add(w.style + ":" + w.start + "-" + w.end);
+            }
+            for (int[] sp : spans) {
+                b.add(sp[0] + ":" + sp[1] + "-" + sp[2]);
+            }
+            java.util.Collections.sort(a);
+            java.util.Collections.sort(b);
+            return a.equals(b);
+        }
+    }
+
+    /** Streams a reply in random pieces through Markdown.Live; true when the bubble showed the
+     *  same as a full render after every piece. */
+    static boolean streamsLikeFullRender(String raw, java.util.Random r, Markdown.Live[] keep) {
+        FakeBubble f = new FakeBubble();
+        Markdown.Live live = new Markdown.Live(f);
+        for (int i = 0; i < raw.length(); ) {
+            i = Math.min(raw.length(), i + 1 + r.nextInt(6));
+            String shown = Engine.visibleReply(raw.substring(0, i));
+            live.update(shown);
+            if (!f.shows(shown)) {
+                System.out.println("  differs after " + i + " chars of: " + raw.replace("\n", "\\n"));
+                return false;
+            }
+        }
+        if (keep != null) {
+            keep[0] = live;
+        }
+        return true;
+    }
+
+    static void markdownShown() {
+        StringBuilder b = new StringBuilder();
+        List<Markdown.Span> sp = new ArrayList<Markdown.Span>();
+        Markdown.render("Here:\n```python\ndef f():\n    return 1\n```\nDone, use `f()` **now**.\n", b, sp);
+        check(b.toString().equals("Here:\npython\ndef f():\n    return 1\nDone, use f() now.") && sp.size() == 4
+                && sp.get(0).style == Markdown.S_LANG && sp.get(1).style == Markdown.S_BLOCK
+                && b.substring(sp.get(1).start, sp.get(1).end).equals("def f():\n    return 1")
+                && b.substring(sp.get(2).start, sp.get(2).end).equals("f()") && sp.get(3).style == Markdown.S_BOLD,
+                "shown reply: fences and marks hidden, styles where they belong, no newline at the end");
+
+        java.util.Random r = new java.util.Random(7);
+        String[] replies = {
+            "Here:\n```python\ndef f():\n    return 1\n```\nDone, use `f()` **now**.",
+            "<think>\nplan it\n</think>\n\nAnswer with **bold** and `x`:\n```py\na = 1  \n\n\nb   \n\n```\nend\n",
+            "Steps:\n\n1. **Open** the file\n2. Run `ls -la`\n\n```sh\nls\n```\n```\n```\n  ```js\nlet a;\n  ```\nafter",
+            "``` \n```\n```sh\n\n```\nok **a** **b** `c` **unclosed and `open",
+            "line one\r\nline two\r\n```c\r\nint x;\r\n```\r\ndone",
+            "text\n```py\nnever closed\n\n  indented\n",
+        };
+        boolean all = true;
+        for (String s : replies) {
+            all &= streamsLikeFullRender(s, r, null);
+        }
+        check(all, "growing reply shown like a full render after every token (examples)");
+
+        String[] bits = {"a", "b", " ", "\n", "\n", "```", "`", "**", "py", "\n```\n", "  ", "*", "<think>", "</think>"};
+        all = true;
+        for (int n = 0; n < 300 && all; n++) {
+            StringBuilder s = new StringBuilder();
+            for (int i = 0, len = 5 + r.nextInt(60); i < len; i++) {
+                s.append(bits[r.nextInt(bits.length)]);
+            }
+            all = streamsLikeFullRender(s.toString(), r, null);
+        }
+        check(all, "growing reply shown like a full render after every token (300 random replies)");
+
+        // a long answer: each token should cost about its own size, not the whole answer's
+        StringBuilder longReply = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            longReply.append("Paragraph ").append(i).append(" explains **one idea** with `code` in it.\n\n");
+            longReply.append("```python\n");
+            for (int j = 0; j < 12; j++) {
+                longReply.append("def step_").append(i).append('_').append(j).append("(x):\n    return x * ").append(j).append('\n');
+            }
+            longReply.append("```\n\n");
+        }
+        Markdown.Live[] live = new Markdown.Live[1];
+        boolean same = streamsLikeFullRender(longReply.toString(), new java.util.Random(1), live);
+        StringBuilder full = new StringBuilder();
+        Markdown.render(longReply.toString(), full, new ArrayList<Markdown.Span>());
+        long before = 0;        // what the old screen laid out: the whole answer on each token
+        java.util.Random r2 = new java.util.Random(1);
+        for (int i = 0; i < longReply.length(); ) {
+            i = Math.min(longReply.length(), i + 1 + r2.nextInt(6));
+            StringBuilder t = new StringBuilder();
+            Markdown.render(Engine.visibleReply(longReply.substring(0, i)), t, new ArrayList<Markdown.Span>());
+            before += t.length();
+        }
+        long given = same ? live[0].given : -1;
+        check(same && given < 2 * full.length(), "long answer: " + given
+                + " characters laid out in all instead of " + before + " (answer: " + full.length() + ")");
     }
 
     static void engine(String tiny, List<String> prefix) throws Exception {
