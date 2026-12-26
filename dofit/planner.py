@@ -108,10 +108,27 @@ def speed_range(plan):
 
 CAL_PATH = os.path.normpath(os.path.expanduser("~/.config/dofit/calibration.json"))
 
+# An unprobed phone with the reference laptop's numbers was estimated at half its speed
+# (Qwen3 0.6B: 27 tok/s, measured 58-65). These come from `dofit probe` in Termux on a
+# Galaxy S24 Ultra (2026-12-26): CPU-only Qwen3 0.6B 63 tok/s and 1.7B 23 tok/s, the same
+# 28 layers, so ~0 ms per layer (llama.cpp's thread pool syncs fast) and ~48 GB/s.
+# Slower phones fall inside the wide CPU range (Xiaomi 15T Pro 0.6B in the app: 45 tok/s).
+PHONE_CAL = {"cpu_bw": 48.4e9, "cpu_layer_s": 0.0, "token_overhead": 2e-3,
+             "cpu_attn_bw": 14.0e9, "disk_bw": 1.2e9,
+             "source": "default for phones (measured on a Galaxy S24 Ultra)"}
+
+
+def use_defaults(hw):
+    """The starting numbers before `dofit probe`: a phone's, or the reference laptop's."""
+    if getattr(hw, "phone", None):
+        CAL.update(PHONE_CAL)
+
 
 def load_calibration(machine_id, hw=None):
     """Use this machine's probe results if `dofit probe` has been run. With hw,
-    also use the thread count the probe found fastest on this machine."""
+    also use the thread count the probe found fastest on this machine, and
+    before that the phone defaults when hw is a phone."""
+    use_defaults(hw)
     try:
         with open(CAL_PATH, encoding="utf-8") as f:
             entry = json.load(f).get(machine_id)

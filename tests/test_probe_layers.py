@@ -32,6 +32,17 @@ class FitCpu(unittest.TestCase):
         x, bws, fitted = probe.fit_cpu(rows([RUNS[0], RUNS[3]]), 2)
         self.assertFalse(fitted)
 
+    def test_phone_two_models_of_one_format_give_the_layer_cost(self):
+        # Galaxy S24 Ultra in Termux, 2026-12-26: Qwen3 0.6B and 1.7B Q8_0, CPU only, both
+        # 28 layers (+ output), 63.2 and 23.3 tok/s, 3.32 ms of fixed time per token
+        phone = [(0, 3.32e-3, 29, 0.633e9, 1 / 63.2), (1, 3.32e-3, 29, 1.828e9, 1 / 23.3)]
+        x, bws, fitted = probe.fit_cpu(phone, 2, same_format=True)
+        self.assertTrue(fitted)
+        self.assertLess(x, 0.05e-3)
+        self.assertTrue(all(42e9 < b < 55e9 for b in bws))
+        # different formats read at different speeds per byte: no shared-speed fit
+        self.assertFalse(probe.fit_cpu(phone, 2)[2])
+
     def test_fallback_never_gives_an_impossible_bandwidth(self):
         # a tiny model whose whole CPU time is less than the default cost x layers
         tiny = [(0, 29, 0.633, 0.0, 12.0)]

@@ -11,7 +11,7 @@ from unittest import mock
 
 from dofit import bench, cli, engines, hardware, planner, run
 
-from .helpers import load_profile
+from .helpers import Calibration, load_profile
 
 GiB = 1024 ** 3
 
@@ -234,10 +234,51 @@ class Recommend(unittest.TestCase):
         with mock.patch.object(recommend.hf, "search_repos", return_value=[]), \
                 mock.patch.object(recommend, "evaluate_repo",
                                   side_effect=lambda r, *a: {"repo": r, "error": "offline"}), \
-                contextlib.redirect_stdout(out):
+                contextlib.redirect_stdout(out), Calibration():
             recommend.main(["--ram", "8", "--phone"])
         self.assertIn("for an Android phone with 8 GB RAM", out.getvalue())
 
+
+
+class PhoneSpeed(unittest.TestCase):
+    """Before `dofit probe`, a phone starts from numbers measured on a phone, not the laptop's
+    (which gave Qwen3 0.6B 27 tok/s; measured 58-65 on the Galaxy S24 Ultra)."""
+
+    def estimate(self, name, hw):
+        p = load_profile(name)
+        return planner.evaluate(p, hw, 0, 0, 8192, "q8_0").est_tok_s
+
+    def test_unprobed_phone_uses_phone_numbers(self):
+        hw = hardware.manual(12, phone=True)
+        with Calibration():
+            planner.use_defaults(hw)
+            self.assertIn("phone", planner.CAL["source"])
+            # measured in Termux on the S24 Ultra, 2026-12-26: 63.2 and 23.3 tok/s
+            for name, measured in (("qwen3-0.6b-q8_0", 63.2), ("qwen3-1.7b-q8_0", 23.3)):
+                est = self.estimate(name, hw)
+                self.assertAlmostEqual(est / measured, 1, delta=0.1)
+                low, high = planner.speed_range(planner.make_plan(load_profile(name), hw, n_ctx=8192)[0])
+                self.assertLess(low, measured)
+                self.assertGreater(high, measured)
+
+    def test_probe_results_still_win_and_laptops_keep_theirs(self):
+        import json
+        hw = hardware.manual(12, phone=True)
+        mid = hardware.machine_id(hw)
+        saved = planner.CAL_PATH
+        with Calibration(), tempfile.TemporaryDirectory() as d:
+            planner.CAL_PATH = os.path.join(d, "calibration.json")
+            try:
+                with open(planner.CAL_PATH, "w") as f:
+                    json.dump({mid: {"cpu_bw": 30e9}}, f)
+                planner.load_calibration(mid, hw)
+                self.assertEqual(planner.CAL["cpu_bw"], 30e9)
+                self.assertEqual(planner.CAL["cpu_layer_s"], 0.0)   # rest: phone defaults
+            finally:
+                planner.CAL_PATH = saved
+        with Calibration():
+            planner.load_calibration("no-such-machine", hardware.manual(16))
+            self.assertEqual(planner.CAL["source"], "default (reference laptop)")
 
 
 class CodeOnAPhone(unittest.TestCase):

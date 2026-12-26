@@ -264,9 +264,11 @@ def cpu_terms(q, hw, ngl, depth, entry, overhead, attn_bw):
     return fixed, n_cpu, b["read_cpu"] + b["cpu_extra"]
 
 
-def fit_cpu(rows, n_models):
+def fit_cpu(rows, n_models, same_format=False):
     """rows: (model, fixed s, CPU layers, CPU bytes, measured s). Fits one per-layer cost
-    shared by all models and one bandwidth per model (relative least squares).
+    shared by all models and one bandwidth per model (relative least squares). same_format:
+    the models are stored in the same format (e.g. both Q8_0), so with CPU-only runs alone
+    they may be assumed to read at the same speed.
     Returns (per-layer s, [bandwidth per model], fitted?). When the runs cannot separate the
     two, the default cost is used, capped so it explains at most half of any run's CPU time."""
     rows = [r for r in rows if r[4] - r[1] > 0]
@@ -288,9 +290,32 @@ def fit_cpu(rows, n_models):
                 + [0.5 * (r[4] - r[1]) / r[2] for r in rows if r[2]])
         return x, bandwidths(x)[0], False
 
+    def shared():
+        """No GPU (phones): one CPU-only run per model. Fit the per-layer cost with one
+        bandwidth shared by the models (the bandwidths are then given per model as above)."""
+        def err(x):
+            ys = [r[4] - r[1] for r in rows]
+            num = sum(r[3] / y * (1 - r[2] * x / y) for r, y in zip(rows, ys))
+            den = sum((r[3] / y) ** 2 for r, y in zip(rows, ys)) or 1.0
+            u = max(1e-15, num / den)
+            return sum(((r[2] * x + r[3] * u) / y - 1) ** 2 for r, y in zip(rows, ys)), u
+        e, x = min((err(k * 1e-5)[0], k * 1e-5) for k in range(0, 201))
+        bw = 1 / err(x)[1]
+        if not 5e9 < bw < 500e9:
+            return fallback()
+        return x, bandwidths(x)[0], True
+
     # Separable only from runs with a different share of CPU layers to CPU bytes: CPU-only
     # and half-GPU runs (the output layer moves to the GPU), best with two models.
     if not any(sum(1 for r in rows if r[0] == m) >= 2 for m in range(n_models)):
+        # Without a GPU, two models of the same format with clearly different bytes per CPU
+        # layer still separate the two if they read at the same speed (measured on a phone:
+        # Qwen3 0.6B and 1.7B Q8_0, both 28 layers, 63 and 23 tok/s -> ~0 ms per layer).
+        # Not across formats: Q4_K reads slower per byte than Q8_0 (P16v: 0.04 ms per layer
+        # from that assumption, 0.18 ms from the full fit).
+        ratios = [r[3] / r[2] for r in rows if r[2]]
+        if same_format and len({r[0] for r in rows}) >= 2 and max(ratios, default=1) > 1.8 * min(ratios, default=1):
+            return shared()
         return fallback()
     best = min((bandwidths(k * 1e-5)[1], k * 1e-5) for k in range(0, 201))
     bws = bandwidths(best[1])[0]
@@ -380,7 +405,10 @@ def main(argv=None):
     # CPU decode speed per byte differs between models (quantization, architecture), and each
     # layer on the CPU adds a fixed cost (thread sync, the hand-over from the GPU). Two models
     # of different layer weight, each CPU-only and half on the GPU, separate the two.
-    cpu_models = [(path, p)] + [(b, q) for b, q in distinct_dense(path, p)][-1:]
+    others = distinct_dense(path, p)
+    if not hw.gpus:   # CPU-only runs separate the two only for models of the same format
+        others = [o for o in others if o[1].quant == p.quant] or others
+    cpu_models = [(path, p)] + others[-1:]
     vram = max(0, hw.vram_free - planner.GPU_RESERVE) if hw.gpus else 0
     attn_bw = planner.CAL["cpu_attn_bw"]
     runs = []        # (model index, ngl, measured s/token, depth)
@@ -411,11 +439,13 @@ def main(argv=None):
     models = [q for _, q in cpu_models]
     rows = [(i, *cpu_terms(models[i], hw, ngl, depth, entry, overhead, attn_bw), t)
             for i, ngl, t, depth in runs]
-    layer_s, bws, fitted = fit_cpu(rows, len(models))
+    layer_s, bws, fitted = fit_cpu(rows, len(models),
+                                   same_format=len({q.quant for q in models}) == 1)
     entry["cpu_layer_s"] = layer_s       # always: the bandwidths were derived with it
     if not fitted:
         print(f"          the per-layer cost could not be separated from the bandwidth here "
-              f"(a second small model helps, e.g. `dofit run hf:Qwen/Qwen3-4B-GGUF:Q4_K_M`); "
+              f"(a second small model of the same format helps, e.g. "
+              f"`dofit run hf:Qwen/Qwen3-1.7B-GGUF:Q8_0` next to Qwen3-0.6B Q8_0); "
               f"assumed {layer_s*1e3:.2f} ms")
     cpu_bw = (bws[0] * bws[-1]) ** 0.5  # geometric mean
     spread = max(bws) / min(bws) - 1

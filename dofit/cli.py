@@ -304,6 +304,7 @@ def _main(argv=None):
         p, path = hf_profile(path)
     if a.ram:
         hw = hardware.manual(a.ram, a.vram, phone=a.phone)
+        planner.use_defaults(hw)
     else:
         hw = hardware.detect()
         planner.load_calibration(hardware.machine_id(hw), hw)

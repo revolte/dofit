@@ -195,6 +195,7 @@ def main(argv=None):
 
     if a.ram and a.phone:
         hw = hardware.manual(a.ram, phone=True)
+        planner.use_defaults(hw)
         where = f"an Android phone with {a.ram:g} GB RAM"
     elif a.ram:
         hw = hardware.manual(a.ram, a.vram)
