@@ -101,6 +101,21 @@ class Share(unittest.TestCase):
         self.assertIn("dofit probe", text)
         opened.assert_not_called()
 
+    def test_extra_flags_keep_their_patterns_and_lose_folders(self):
+        cases = {
+            r"-ot blk\.(2[0-9])\.ffn_.*_exps=CPU --no-mmap": r"-ot blk\.(2[0-9])\.ffn_.*_exps=CPU --no-mmap",
+            HOME + "/models/q.gguf": "q.gguf",
+            "--model-draft=" + HOME + "/d.gguf -fa on": "--model-draft=d.gguf -fa on",
+            r"--model-draft C:\Users\Ann Lee\d.gguf -ot exps=CPU": "--model-draft d.gguf -ot exps=CPU",
+            r"C:\Users\Ann (work)\x.gguf": "x.gguf",
+            "/home/ann+b/x.gguf": "x.gguf",
+        }
+        for given, shared in cases.items():
+            self.assertEqual(share.scrub(given), shared, given)
+        self.add_bench(57.0, extra=r"-ot blk\.(1|2)\.ffn_.*_exps=CPU --model-draft " + HOME + "/d.gguf")
+        [row] = share.bench_part(self.hw, self.bench)
+        self.assertEqual(row["extra"], r"-ot blk\.(1|2)\.ffn_.*_exps=CPU --model-draft d.gguf")
+
 
 if __name__ == "__main__":
     unittest.main()

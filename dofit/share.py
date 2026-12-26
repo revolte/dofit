@@ -31,14 +31,50 @@ def _round(x):
     return float(f"{x:.4g}") if isinstance(x, float) else x
 
 
+SEP = re.compile(r"[\\/]")
+ROOT = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/~]|\.\.?[\\/])")      # C:\ / ~ ./ ../
+# characters of a llama-server tensor pattern (-ot "blk\.(1|2)\.ffn_.*_exps=CPU")
+PATTERN = re.compile(r"[()\[\]*+?|^${}]")
+PATTERN_FLAGS = {"-ot", "--override-tensor"}
+
+
+def _last_part(s):
+    return SEP.split(s.rstrip("\\/"))[-1]
+
+
+def _scrub_text(s):
+    """Flags keep their words and tensor patterns; each path keeps only its last part. A path with
+    spaces in a folder name ("C:\\Users\\Ann Lee\\m.gguf") is split at the spaces, so its words are
+    taken together up to the next flag, and only the file name is kept."""
+    words, out, i = s.split(" "), [], 0
+    while i < len(words):
+        w = words[i]
+        pattern = (i and words[i - 1] in PATTERN_FLAGS) or (PATTERN.search(w) and not ROOT.match(w))
+        if not SEP.search(w) or pattern:
+            out.append(w)
+            i += 1
+            continue
+        key, eq, path = ("", "", w)
+        if "=" in w and not SEP.search(w.split("=", 1)[0]):
+            key, eq, path = w.partition("=")
+        j = i + 1
+        while j < len(words) and not words[j].startswith("-"):
+            if SEP.search(words[j]):
+                path = words[j]
+            j += 1
+        out.append(f"{key}{eq}{_last_part(path)}")
+        i = j
+    return " ".join(out)
+
+
 def scrub(x):
     """No folder names (they show the user's name): keep only the last part of anything path-like."""
     if isinstance(x, dict):
         return {k: scrub(v) for k, v in x.items()}
     if isinstance(x, (list, tuple)):
         return [scrub(v) for v in x]
-    if isinstance(x, str) and re.search(r"[\\/]", x):
-        return re.split(r"[\\/]", x.rstrip("\\/"))[-1]
+    if isinstance(x, str) and SEP.search(x):
+        return _scrub_text(x)
     return _round(x)
 
 
