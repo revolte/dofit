@@ -238,6 +238,7 @@ def main(argv=None):
     good.sort(key=lambda r: rank_key(r, a.sort))
     if good:
         w = min(70, max(len(r["variant"].name) for r in good))
+        terms = False
         print(f"\n{'#':>2}  {'model (repo:quant)':<{w}}{'params':>12}{'size':>8}{'tok/s':>7}  setup")
         for i, r in enumerate(good, 1):
             v, p, pl = r["variant"], r["profile"], r["plan"]
@@ -255,12 +256,19 @@ def main(argv=None):
                 notes.append("heavily compressed")
             if pl.disk_streaming:
                 notes.append("reads part from disk")
+            lic, _, lic_open = hf.model_license(r["repo"])
+            if not lic_open:
+                notes.append(f"license terms: {lic}" if lic else "license not stated")
+                terms = True
             flag = ("  " + ", ".join(notes)) if notes else ""
             name = v.name if len(v.name) <= w else "…" + v.name[-(w - 1):]
             print(f"{i:>2}  {name:<{w}}{params:>12}{v.size / GB:>7.1f}G"
                   f"{pl.est_tok_s:>7.0f}  {setup}{flag}")
         print("\nRun one:  dofit run hf:<repo>:<quant>   "
               "(downloads it, then starts it with this plan)")
+        if terms:
+            print("'license terms': the model's license has its own conditions (e.g. Llama, Gemma); "
+                  "`dofit run` shows where to read them before it downloads.")
     else:
         print("\nNo model met the requirements; try --min-speed lower, --search smaller models, "
               "or a higher --limit to check more of them.")

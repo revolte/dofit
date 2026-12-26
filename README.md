@@ -122,7 +122,7 @@ answers about as fast as the CPU, so plans don't use it. To try it anyway, insta
 memory, so Dofit counts on about half the phone's RAM for a model and keeps 1.5 GB or more free.
 `dofit hw` shows what it found, and `dofit recommend --ram 8 --phone` plans for another phone.
 
-- Keep Termux open while you chat. `termux-wake-lock` keeps it running with the screen off.
+- Keep Termux open with the screen on while you chat. With the screen off, Android slows llama.cpp down a lot (measured 2x or worse); `termux-wake-lock` only keeps it from being stopped.
 - If Android stops the model, close other apps, or use a smaller model or `--ctx 2048`.
 - Phones slow down when they get hot. `dofit probe` (after your first `dofit run`) measures
   this phone's real speed, so later estimates use it.

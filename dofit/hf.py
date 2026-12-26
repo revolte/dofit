@@ -7,6 +7,7 @@ Gated models (Llama, Gemma, ...) and private ones work with the user's Hugging F
 HF_TOKEN, or the one `hf auth login` (huggingface-cli login) saved.
 """
 import dataclasses
+import functools
 import io
 import json
 import os
@@ -100,6 +101,51 @@ def _get_json(path, params=None):
     url = f"{HF}{path}" + (f"?{urllib.parse.urlencode(params, doseq=True)}" if params else "")
     with _open(urllib.request.Request(url, headers=_headers()), timeout=30) as r:
         return json.load(r)
+
+
+# Licenses that let anyone use, change and share the model; anything else (Llama, Gemma, "other",
+# research-only, ...) has terms the user should read before using it.
+OPEN_LICENSES = {"apache-2.0", "mit", "bsd-2-clause", "bsd-3-clause", "cc-by-4.0", "cc0-1.0",
+                 "openrail", "openrail++", "bigscience-openrail-m", "creativeml-openrail-m"}
+LICENSE_PAGES = {"gemma": "https://ai.google.dev/gemma/terms",
+                 "llama2": "https://ai.meta.com/llama/license/",
+                 "llama3": "https://www.llama.com/llama3/license/",
+                 "llama3.1": "https://www.llama.com/llama3_1/license/",
+                 "llama3.2": "https://www.llama.com/llama3_2/license/",
+                 "llama3.3": "https://www.llama.com/llama3_3/license/",
+                 "llama4": "https://www.llama.com/llama4/license/"}
+
+
+@functools.lru_cache(maxsize=256)
+def model_license(repo):
+    """(license name, page to read it, open?) from the repo's model card; (None, repo page,
+    False) when the card names none or Hugging Face cannot be reached."""
+    page = f"{HF}/{repo}"
+    try:
+        d = _get_json(f"/api/models/{repo}")
+    except (OSError, ValueError, urllib.error.URLError):
+        return None, page, False
+    card = d.get("cardData") or {}
+    name = card.get("license") or next((t.split(":", 1)[1] for t in d.get("tags", [])
+                                        if t.startswith("license:")), None)
+    if isinstance(name, list):
+        name = name[0] if name else None
+    if name == "other" and card.get("license_name"):
+        name = card["license_name"]
+    link = card.get("license_link") or LICENSE_PAGES.get(name) or page
+    if link.startswith("LICENSE") or link.startswith("./"):
+        link = f"{page}/blob/main/{link.lstrip('./')}"
+    return name, link, (name or "").lower() in OPEN_LICENSES
+
+
+def license_line(repo):
+    """'license: apache-2.0' or 'license: llama3.2, which has terms: read <link> before using it'."""
+    name, link, is_open = model_license(repo)
+    if is_open:
+        return f"license: {name}"
+    if name:
+        return f"license: {name}, which has its own terms: read {link} before using it"
+    return f"license: not stated on the model card; check {link} before using it"
 
 
 class RangeFile(io.RawIOBase):

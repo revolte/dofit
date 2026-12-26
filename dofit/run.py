@@ -282,6 +282,7 @@ def fetch(variant):
     # every part of a split model: a stopped download can leave part 1 complete
     have = all(hf._existing_copy(variant.repo, f, size) for f, size in variant.files)
     if not have:
+        print(f"  {hf.license_line(variant.repo)}", flush=True)
         print(f"Downloading {variant.name} ({variant.size / 1e9:.1f} GB) to {hf.MODELS} "
               f"(Ctrl+C stops; running the same command again resumes) ...", flush=True)
     try:
@@ -296,8 +297,14 @@ def fetch(variant):
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 ANDROID_KILLED = ("Android stopped llama-server: it needed more memory than the phone gave it, "
                   "or Termux went to the background. Close other apps and keep Termux open "
-                  "(`termux-wake-lock` keeps it running with the screen off), or try a smaller "
-                  "model or --ctx 2048.")
+                  "with the screen on, or try a smaller model or --ctx 2048.")
+# Measured 2026-12-26 on a Galaxy S24 Ultra: with the screen off, Android packs llama.cpp's
+# threads onto fewer cores and its spinning threads wait on each other (runs at 15-17 tok/s
+# +-12 instead of 33, one stuck for 5 minutes). A wake lock keeps it alive, not fast.
+PHONE_SCREEN = ("Keep Termux open with the screen on while you chat: with the screen off, "
+                "Android slows llama.cpp down a lot (often 2x or worse). `termux-wake-lock` "
+                "only keeps it from being stopped.")
+NOT_ALWAYS_RIGHT = "Local models can be confidently wrong: check facts that matter."
 
 
 def killed_by_android(returncode, hw):
@@ -516,9 +523,9 @@ def main(argv=None):
         print(f"Ready in {time.time() - t0:.0f} s: http://{host}:{a.port}  "
               f"(chat in the browser, or OpenAI-compatible API at /v1/chat/completions)")
         print("Press Ctrl+C to stop.", flush=True)
+        print(NOT_ALWAYS_RIGHT, flush=True)
         if hw.phone:
-            print("Keep Termux open while you chat; `termux-wake-lock` keeps it running "
-                  "with the screen off.", flush=True)
+            print(PHONE_SCREEN, flush=True)
 
     def _stop(signum, frame):
         raise KeyboardInterrupt

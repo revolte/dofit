@@ -891,6 +891,7 @@ class App:
         if self._hint:
             self._clear_chat()
         self.chat_write(f"✓ {self.local_name} is ready on this PC.\n", "ready")
+        self.chat_write("Local models can be confidently wrong: check facts that matter.\n", "hint")
         if helper_off:
             self.chat_write("The helper model is not used: it does not match this model. Choose a "
                             "small model of the same family and version.\n", "hint")
