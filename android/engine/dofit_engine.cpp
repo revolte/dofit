@@ -258,6 +258,22 @@ int main(int argc, char ** argv) {
             buf.resize(n);
             n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), add_ass, buf.data(), buf.size());
         }
+        if (n < 0 && tmpl && std::strstr(tmpl, "<|turn>") && std::strstr(tmpl, "<turn|>")) {
+            // Gemma 4's format, which llama_chat_apply_template does not know (llama.cpp v1.2.0):
+            // <|turn>role\n text <turn|>\n per message, the assistant is "model"; thinking stays off.
+            // The start token comes from tokenizing the first piece with special tokens.
+            out.clear();
+            if (!system_prompt.empty()) {
+                out += "<|turn>system\n" + system_prompt + "<turn|>\n";
+            }
+            for (auto & m : messages) {
+                out += "<|turn>" + std::string(m.role == "assistant" ? "model" : m.role) + "\n" + m.content + "<turn|>\n";
+            }
+            if (add_ass) {
+                out += "<|turn>model\n";
+            }
+            return true;
+        }
         if (n < 0) {
             return false;
         }

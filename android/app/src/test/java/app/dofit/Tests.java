@@ -205,7 +205,7 @@ public class Tests {
             all &= !s.license.isEmpty() && s.licenseUrl.startsWith("https://");
         }
         check(all, "every suggested model has a license and a page");
-        check(Licenses.TEXT.contains("The ggml authors") && Licenses.TEXT.contains("Andrei Betlen"),
+        check(Licenses.TEXT.contains("The ggml authors") && !Licenses.TEXT.contains("llama-cpp-python"),
                 "license notices of the engine's code");
     }
 

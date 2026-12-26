@@ -5,7 +5,7 @@
 # LLAMA_DIR: llama.cpp source (for its gguf-py and tokenizer files), e.g. from tools/build-engine.sh.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-LLAMA_DIR=${LLAMA_DIR:-$ROOT/build/engine/llama_cpp_python-0.3.38/vendor/llama.cpp}
+LLAMA_DIR=${LLAMA_DIR:-$ROOT/build/engine/llama.cpp-1.2.0}
 OUT="$ROOT/build/test"
 mkdir -p "$OUT/classes"
 [ -f "$OUT/tiny.gguf" ] || python3 "$ROOT/engine/test/make_tiny_model.py" "$LLAMA_DIR" "$OUT/tiny.gguf"

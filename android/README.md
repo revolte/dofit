@@ -60,7 +60,7 @@ The app is plain Java with views built in code (no AndroidX), so it builds with 
 packages and no Android SDK manager:
 
 ```sh
-tools/build-engine.sh   # llama.cpp (from PyPI's llama-cpp-python source) -> jniLibs, ~10 min
+tools/build-engine.sh   # llama.cpp (a release from GitHub) -> jniLibs, ~10 min
 tools/build-apk.sh      # aapt, javac, dx, zipalign, apksigner -> build/dofit.apk (debug-signed)
 tools/test.sh           # logic tests + the engine under qemu-user with a tiny random model
 ```
