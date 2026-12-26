@@ -18,7 +18,8 @@ model), looks at your hardware, and works out how to run the model with
 - and it **starts the model for you**, backing off automatically if the GPU runs out of memory.
 
 It is a single Python package with no dependencies. It is developed and measured on
-Linux; Android phones (through Termux), macOS and Windows are supported (RAM, CPU cores incl. Intel P/E cores, NVIDIA
+Linux, and tested on Android phones (Galaxy S24 Ultra and Xiaomi 15T Pro, through Termux and the
+[Android app](android/)); macOS and Windows are supported (RAM, CPU cores incl. Intel P/E cores, NVIDIA
 GPUs, disk speed) but not yet tested on real machines: reports welcome.
 
 ## Install
