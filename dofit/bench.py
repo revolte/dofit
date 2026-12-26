@@ -14,7 +14,7 @@ import tempfile
 import time
 import urllib.request
 
-from . import __version__, hardware, planner
+from . import __version__, engines, hardware, planner
 from .gguf_reader import shard_paths
 from .pagecache import evict
 from .cli import resolve
@@ -343,7 +343,9 @@ def main(argv=None):
                 print(f"  note: {n}")
         pred = plan.breakdown
         state = hardware.machine_state()
-        meas = run(path, plan, a.server, threads, extra=a.extra.split(), cold=a.cold)
+        extra = a.extra.split()
+        meas = run(path, plan, a.server, threads, extra=engines.lazy_args(a.server, p, extra) + extra,
+                   cold=a.cold)
         global hw_for_report
         hw_for_report = hw
         plan = planner.evaluate(p, hw, plan.ngl, plan.n_cpu_moe, plan.n_ctx, plan.kv_type,

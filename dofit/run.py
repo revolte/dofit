@@ -141,6 +141,8 @@ def describe(p, plan):
              if ws < plan.ram_bytes else ""))
     if planner.disk_line(p, plan):
         print(f"  disk   : {planner.disk_line(p, plan)}")
+    if planner.table_line(p):
+        print(f"  table  : {planner.table_line(p)}")
     print(f"  context: {plan.n_ctx} tokens, KV cache {plan.kv_type}")
     print(f"  speed  : ~{plan.est_tok_s:.0f} tok/s (likely {lo:.0f}-{hi:.0f}), "
           f"~{plan.est_tok_s_long:.0f} tok/s once the chat reaches "
@@ -429,6 +431,8 @@ def main(argv=None):
         helper.describe(small, p)
     print(f"  engine : {'ik_llama.cpp' if kind == 'ik' else 'llama.cpp'} ({server})"
           + ("  + MTP speculative decoding" if mtp else ""))
+    if engines.lazy_missing(server, p):
+        print(f"  WARNING: {engines.lazy_missing(server, p)}")
     if plan.disk_streaming and not p.is_moe:
         print("  WARNING: this model is larger than your free memory and will run very "
               "slowly. Consider a smaller quantization.")
@@ -437,6 +441,7 @@ def main(argv=None):
         args = pl.server_args(path, threads)
         more, env = engines.engine_args(kind, server, pl, mtp)
         more += engines.safety_args(server, extra)
+        more += engines.lazy_args(server, p, extra)
         if small:
             more += helper.args(small, p, pl)
         cmd = [server] + args + ["--host", a.host, "--port", str(a.port)] + more
@@ -462,7 +467,7 @@ def main(argv=None):
     os.makedirs(LOG_DIR, exist_ok=True)
     log_path = os.path.join(LOG_DIR, "llama-server.log")
     model_bytes = sum(os.path.getsize(f) for m in [path] + ([small.path] if small else [])
-                      for f in shard_paths(m) if os.path.exists(f))
+                      for f in shard_paths(m) if os.path.exists(f)) - p.lazy_bytes
     attempt, bind_waits = 0, 0
     while True:
         cmd, env = command(plan)

@@ -37,6 +37,14 @@ GPU_RESERVE = 300 * MiB
 RAM_RESERVE = 1 * GiB     # leave something for the OS / other apps
 
 
+# A lookup table of word pairs and triples (Qwen4's n-gram table, tensor per_layer_token_embd:
+# 11.5 GB at 4 bits, 41 GB in BF16). Each token reads 16 of its 160 million rows, so llama.cpp
+# leaves it on disk (--lazy-mode, on by default for tensors over 4 GiB) and it needs neither
+# GPU memory nor RAM. Smaller ones are loaded like any other weights.
+LOOKUP_TABLE = "per_layer_token_embd"
+LAZY_MIN = 4 * GiB
+
+
 def ram_reserve(hw):
     """RAM to leave free: more on a phone, where Android closes the app that uses too much."""
     r = getattr(hw, "ram_reserve", None)
@@ -330,6 +338,7 @@ class ModelProfile:
     cpu_extra_bytes: list = field(default_factory=list)
     nextn_bytes: int = 0        # weights of the MTP layers (0: unknown if n_nextn)
     vocab_id: str = ""          # tokenizer kind, e.g. "gpt2/qwen2" ("" = unknown)
+    lazy_bytes: int = 0         # lookup table that stays on disk (LOOKUP_TABLE); not in the above
 
     @property
     def n_slots(self):
@@ -340,7 +349,7 @@ class ModelProfile:
     def total_bytes(self):
         """Size of the model file's weights."""
         out = 0 if self.tied_embeddings else self.output_bytes
-        return sum(self.layer_bytes) + self.embd_bytes + out
+        return sum(self.layer_bytes) + self.embd_bytes + out + self.lazy_bytes
 
     @property
     def is_moe(self):
@@ -429,7 +438,7 @@ def profile(model):
 
     layer_bytes = [0] * n_layers
     expert_bytes = [0] * n_layers
-    embd = output = other = 0
+    embd = output = other = lazy = 0
     has_output_weight = False
     max_expert_tensor = 0
     n_params = 0
@@ -445,6 +454,9 @@ def profile(model):
         if mm and int(mm.group(1)) >= n_layers:
             nextn_bytes += t.nbytes
             continue  # MTP/NextN layer: skipped (TENSOR_SKIP) unless MTP is enabled
+        if t.name.startswith(LOOKUP_TABLE) and t.nbytes > LAZY_MIN:
+            lazy += t.nbytes  # nor in the parameter count: Qwen4-35B is 35B without its table
+            continue
         count = 1
         for d in t.shape:
             count *= d
@@ -499,7 +511,7 @@ def profile(model):
         n_expert_used=int(model.get("expert_used_count", 0)),
         sliding_window=int(model.get("attention.sliding_window", 0)),
         max_expert_tensor=max_expert_tensor,
-        n_nextn=n_nextn, nextn_bytes=nextn_bytes, is_recr=is_recr, rs_bytes_per_layer=rs if any(is_recr) else 0,
+        n_nextn=n_nextn, nextn_bytes=nextn_bytes, lazy_bytes=lazy, is_recr=is_recr, rs_bytes_per_layer=rs if any(is_recr) else 0,
     )
 
 
@@ -801,6 +813,14 @@ def disk_line(p, plan):
     if p.is_moe:
         return f"{size}; about {speed} tok/s once warmed up, the first answers are slower"
     return f"{size} and is read again for every token: very slow, about {speed} tok/s"
+
+
+def table_line(p):
+    """One line on a lookup table that llama.cpp reads from disk ("" when there is none)."""
+    if not p.lazy_bytes:
+        return ""
+    return (f"{p.lazy_bytes / 1e9:.1f} of {p.total_bytes / 1e9:.1f} GB is a lookup table that stays "
+            "on disk and needs no memory; keep the model on an SSD")
 
 
 def max_context(p, hw, kv_type="q8_0"):

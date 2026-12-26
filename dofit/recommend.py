@@ -85,7 +85,8 @@ def rank_key(r, sort):
 
 
 def _bpw(variant, prof):
-    return variant.size * 8 / max(1, prof.n_params_b * 1e9)
+    # a lookup table on disk (Qwen4) is in neither: it says nothing about the model's compression
+    return (variant.size - prof.lazy_bytes) * 8 / max(1, prof.n_params_b * 1e9)
 
 
 def _ok(plan, prof, min_speed):

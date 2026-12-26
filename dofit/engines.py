@@ -86,6 +86,30 @@ def supports_moe_cache(path):
     return "--moe-cache-mib" in h and "--moe-cache-cpu-share" in h
 
 
+def lazy_args(path, p, extra=()):
+    """Flags that keep a big lookup table (Qwen4) on disk. Recent llama.cpp does this by default;
+    spelled out so that another default cannot fill the memory the plan counts on. Nothing when
+    the server does not know them or the user chose how the model is loaded."""
+    if not p.lazy_bytes or "--lazy-mode" not in server_help(path):
+        return []
+    own = {x.split("=")[0] for x in extra}
+    if own & {"--lazy-mode", "-lzm", "--load-mode", "-lm", "--mmap", "--no-mmap", "--mlock"}:
+        return []
+    args = ["--load-mode", "mmap", "--lazy-mode", "on"]
+    if not own & {"-ot", "--override-tensor"}:
+        args += ["-ot", "per_layer_token_embd=CPU"]
+    return args
+
+
+def lazy_missing(path, p):
+    """Why this server cannot leave the lookup table on disk ("" when it can, or has none)."""
+    h = server_help(path)
+    if not p.lazy_bytes or not h or "--lazy-mode" in h:
+        return ""
+    return ("this llama-server does not know --lazy-mode, so it may not load this model or may read "
+            "its lookup table into memory: update llama.cpp")
+
+
 def safety_args(path, extra=()):
     """Keep web pages from using the local server: llama-server allows every origin by
     default, so any site open in the browser could send it requests and read the answers.

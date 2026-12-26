@@ -192,6 +192,8 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
     print(f"  GPU use  : {gb(best.gpu_bytes)}   RAM use: {ram}")
     if planner.disk_line(p, best):
         print(f"  disk     : {planner.disk_line(p, best)}")
+    if planner.table_line(p):
+        print(f"  table    : {planner.table_line(p)}")
     lo, hi = planner.speed_range(best)
     print(f"  speed    : ~{best.est_tok_s:.1f} tok/s at chat start (likely {lo:.0f}-{hi:.0f}), "
           f"~{best.est_tok_s_long:.1f} tok/s at {planner.DEPTH_LONG // 1024}k context")
@@ -203,7 +205,12 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
     if path.startswith("hf:"):
         print(f"  run      : dofit run {path}   (downloads {gb(p.total_bytes)}, then starts it)")
     else:
-        print(f"  run      : {best.llama_args(path, hw.cpu_threads)}")
+        more = ""
+        if p.lazy_bytes:
+            from . import engines
+            found = engines.find_engines()
+            more = " ".join([""] + engines.lazy_args(found[0][1], p)) if found else ""
+        print(f"  run      : {best.llama_args(path, hw.cpu_threads)}{more}")
 
 
 SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama",

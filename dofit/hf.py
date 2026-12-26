@@ -282,7 +282,9 @@ def fetch_profile(variant, need_vocab=False):
             d = json.load(f)
         if (d.get("_size") == variant.size and "cpu_extra_bytes" in d   # else: older cache
                 and (d.get("vocab_id") or not need_vocab)
-                and ("nextn_bytes" in d or not d.get("n_nextn"))):
+                and ("nextn_bytes" in d or not d.get("n_nextn"))
+                # before 0.1.30 a big lookup table (Qwen4) was counted in the output layer
+                and ("lazy_bytes" in d or d.get("output_bytes", 0) <= planner.LAZY_MIN)):
             d.pop("_size")
             d["name"] = planner.model_name(variant.files[0][0], d.get("name"))   # older caches
             return planner.ModelProfile(**d), 0
@@ -307,6 +309,16 @@ def scaled_profile(ref, ref_variant, variant):
     """Estimate another quantization of the same model by scaling weight sizes.
     Architecture (layers, KV cache, experts) is identical; only weight bytes change."""
     f = variant.size / max(1, ref_variant.size)
+    lazy = 0
+    if ref.lazy_bytes:
+        # smaller files keep the same lookup table (Qwen4: 11.5 GB from 1 to 4 bits), bigger ones
+        # have a bigger one; the rest of the file shrinks or grows by more than the whole
+        lazy = int(ref.lazy_bytes * max(1, f))
+        rest = (variant.size - lazy) / max(1, ref_variant.size - ref.lazy_bytes)
+        if rest > 0.2:
+            f = rest
+        else:
+            lazy = int(ref.lazy_bytes * f)
     slow = planner.file_type_cost(variant.quant) - 1
     return dataclasses.replace(
         ref, quant=variant.quant,
@@ -315,7 +327,7 @@ def scaled_profile(ref, ref_variant, variant):
         layer_bytes=[int(b * f) for b in ref.layer_bytes],
         layer_expert_bytes=[int(b * f) for b in ref.layer_expert_bytes],
         embd_bytes=int(ref.embd_bytes * f), output_bytes=int(ref.output_bytes * f),
-        max_expert_tensor=int(ref.max_expert_tensor * f))
+        max_expert_tensor=int(ref.max_expert_tensor * f), lazy_bytes=lazy)
 
 
 # Hugging Face labels of models that chat. Newer ones that also read images (Qwen3.5, Qwen3.6,
