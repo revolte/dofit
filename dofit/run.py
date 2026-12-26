@@ -311,6 +311,26 @@ PHONE_SCREEN = ("Keep Termux open with the screen on while you chat: with the sc
 NOT_ALWAYS_RIGHT = "Local models can be confidently wrong: check facts that matter."
 
 
+# llama-server errors that mean the model is newer than this llama.cpp (seen 2026-12-26: build
+# 12921 and Qwen4, "unknown pre-tokenizer type: 'qwen4'"); trying other placements cannot help.
+TOO_OLD_MARKERS = ("unknown pre-tokenizer type", "unknown model architecture", "unknown tokenizer",
+                   "invalid ggml type", "unknown vocab type")
+
+
+def too_old(log):
+    """What to tell the user when llama.cpp is too old for the model ("" when that is not it)."""
+    for line in log.splitlines():
+        low = line.lower()
+        for m in TOO_OLD_MARKERS:
+            if m in low:
+                what = line[low.index(m):].strip()
+                how = ("`pkg upgrade llama-cpp` in Termux" if hardware.is_android()
+                       else "a newer release from https://github.com/ggml-org/llama.cpp/releases")
+                return (f"this llama.cpp is too old for this model ({what}). Update llama.cpp: {how}, "
+                        "or point --server at a newer llama-server.")
+    return ""
+
+
 def killed_by_android(returncode, hw):
     """llama-server ended with SIGKILL on a phone: Android's memory or background-process
     limits, not a llama.cpp error."""
@@ -496,6 +516,15 @@ def main(argv=None):
             print(f"  port {a.port} is still being released; waiting ...", flush=True)
             time.sleep(5)
             continue
+        if too_old(failure):
+            if len(found) > 1:   # another engine may know the model
+                print(f"  {kind} cannot read this model; trying {found[1][0]} instead")
+                found.pop(0)
+                kind, server = found[0]
+                mtp = mtp and engines.supports_mtp(server)
+                continue
+            print("dofit: " + too_old(failure))
+            return 1
         if plan.moe_cache_mib and a.moe_cache == "auto":
             print("  the expert cache did not start here; using whole layers instead", flush=True)
             plan = split
