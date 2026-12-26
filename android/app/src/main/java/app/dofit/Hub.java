@@ -28,6 +28,7 @@ final class Hub {
         String file;
         long size;
         long kvPerToken;      // 0: unknown until the file header is read
+        long tableBytes;      // Gemma 3n/4's per-layer lookup table: memory, but not read per token
         int ctxTrain;
         String blurb = "";
         boolean hybridThinking;   // Qwen3: thinks before answering unless told /no_think
@@ -74,8 +75,13 @@ final class Hub {
         m.add(new Model("Qwen3 4B Instruct", "unsloth/Qwen3-4B-Instruct-2507-GGUF",
                 "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", 2497281120L, 147456, 262144,
                 "The best answers here; for phones with 12 GB or more.", false));
+        Model gemma4 = new Model("Gemma 4 E2B", "unsloth/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_K_M.gguf",
+                3106738272L, 71680, 131072,
+                "Google's newest small model; quicker than its size. For phones with 12 GB or more.", false);
+        gemma4.tableBytes = 1614807040L;   // per_layer_token_embd, read a few rows per token
+        m.add(gemma4);
         for (Model x : m) {   // from each repo's model card, checked December 2026
-            x.license = x.repo.contains("gemma") ? "gemma" : x.repo.contains("Llama-3.2") ? "llama3.2" : "apache-2.0";
+            x.license = x.repo.contains("gemma-3") ? "gemma" : x.repo.contains("Llama-3.2") ? "llama3.2" : "apache-2.0";
             x.licenseUrl = licensePage(x.license, HF + "/" + x.repo);
         }
         return m;

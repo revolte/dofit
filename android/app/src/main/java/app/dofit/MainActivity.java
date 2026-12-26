@@ -402,6 +402,7 @@ public class MainActivity extends Activity {
                 if (g.kvBytesPerToken() > 0) {
                     m.kvPerToken = g.kvBytesPerToken();
                 }
+                m.tableBytes = g.tableBytes(f.length());
                 if (g.ctxTrain > 0) {
                     m.ctxTrain = g.ctxTrain;
                 }
@@ -484,8 +485,12 @@ public class MainActivity extends Activity {
                     if (!files.isEmpty()) {
                         try {
                             Gguf g = Hub.remoteMeta(files.get(0));
+                            long table = g.tableBytes(files.get(0).size);
                             for (Hub.Model f : files) {
                                 f.kvPerToken = g.kvBytesPerToken();
+                                // other quantizations of the table: about in proportion to the file
+                                f.tableBytes = files.get(0).size > 0
+                                        ? (long) ((double) table * f.size / files.get(0).size) : 0;
                                 f.ctxTrain = g.ctxTrain;
                                 f.hybridThinking = g.name.toLowerCase(Locale.US).startsWith("qwen3")
                                         && !g.name.toLowerCase(Locale.US).contains("instruct");

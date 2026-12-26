@@ -23,6 +23,20 @@ final class Gguf {
     int keyLen;
     int valueLen;
     int slidingWindow;  // 0: no sliding-window layers
+    // Gemma 3n/4's per-layer lookup table (per_layer_token_embd): each token reads only a few
+    // rows of it, so it counts for memory but not for speed. Gemma 4 E2B Q4_K_M: 1.6 of 3.1 GB.
+    long tableBytes;        // its size when another tensor follows it
+    long tableStart = -1;   // where it starts in the file when it is the last tensor
+
+    static final String TABLE = "per_layer_token_embd.weight";
+
+    /** Bytes of the per-layer lookup table (0: none, or not known from the header). */
+    long tableBytes(long fileSize) {
+        if (tableBytes > 0) {
+            return tableBytes;
+        }
+        return tableStart > 0 && fileSize > tableStart ? fileSize - tableStart : 0;
+    }
 
     /** Bytes of f16 KV cache per token of conversation, or 0 when unknown. */
     long kvBytesPerToken() {
@@ -39,7 +53,8 @@ final class Gguf {
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     static Gguf read(InputStream raw) throws IOException {
-        Reader r = new Reader(new BufferedInputStream(raw, 1 << 16));
+        Counting counted = new Counting(new BufferedInputStream(raw, 1 << 16));
+        Reader r = new Reader(counted);
         byte[] magic = new byte[4];
         r.in.readFully(magic);
         if (magic[0] != 'G' || magic[1] != 'G' || magic[2] != 'U' || magic[3] != 'F') {
@@ -49,7 +64,7 @@ final class Gguf {
         if (version < 2) {
             throw new IOException("GGUF version " + version + " is too old");
         }
-        r.u64();                 // tensor count
+        long nTensors = r.u64();
         long nkv = r.u64();
         Map<String, Object> kv = new HashMap<String, Object>();
         for (long n = 0; n < nkv; n++) {
@@ -70,7 +85,88 @@ final class Gguf {
         g.keyLen = n(kv.get(a + "attention.key_length"));
         g.valueLen = n(kv.get(a + "attention.value_length"));
         g.slidingWindow = n(kv.get(a + "attention.sliding_window"));
+        try {
+            readTable(r, counted, g, nTensors, kv.get("general.alignment"));
+        } catch (IOException e) {
+            g.tableBytes = 0;     // the tensor list was cut off (remote header): plan without it
+            g.tableStart = -1;
+        }
         return g;
+    }
+
+    /** Finds the lookup table in the tensor list: its size is the gap to the next tensor. */
+    private static void readTable(Reader r, Counting counted, Gguf g, long nTensors, Object alignment)
+            throws IOException {
+        long tableOffset = -1;
+        java.util.TreeSet<Long> offsets = new java.util.TreeSet<Long>();
+        for (long t = 0; t < nTensors; t++) {
+            String name = r.str();
+            int nd = r.u32();
+            if (nd < 0 || nd > 8) {
+                throw new IOException("bad tensor");
+            }
+            for (int d = 0; d < nd; d++) {
+                r.u64();
+            }
+            r.u32();                 // type
+            long off = r.u64();
+            offsets.add(off);
+            if (name.equals(TABLE)) {
+                tableOffset = off;
+            }
+        }
+        if (tableOffset < 0) {
+            return;
+        }
+        Long next = offsets.higher(tableOffset);
+        if (next != null) {
+            g.tableBytes = next - tableOffset;
+        } else {
+            long align = alignment instanceof Number && ((Number) alignment).longValue() > 0
+                    ? ((Number) alignment).longValue() : 32;
+            long dataStart = (counted.count + align - 1) / align * align;
+            g.tableStart = dataStart + tableOffset;
+        }
+    }
+
+    private static final class Counting extends java.io.FilterInputStream {
+        long count;
+
+        Counting(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) {
+                count++;
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n > 0) {
+                count += n;
+            }
+            return n;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            long k = super.skip(n);
+            if (k > 0) {
+                count += k;
+            }
+            return k;
+        }
+
+        @Override
+        public boolean markSupported() {
+            return false;
+        }
     }
 
     private static String s(Object o) {

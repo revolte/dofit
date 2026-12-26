@@ -49,6 +49,13 @@ final class Planner {
      *  @param ctxTrain   the model's longest context (0: unknown)
      *  @param measuredBw bytes/s measured in earlier chats on this phone (0: none yet) */
     static Plan plan(PhoneSpec phone, long fileSize, long kvPerToken, int ctxTrain, double measuredBw) {
+        return plan(phone, fileSize, kvPerToken, ctxTrain, measuredBw, 0);
+    }
+
+    /** @param tableBytes a lookup table inside the file (Gemma 4's per-layer embeddings): it
+     *                    needs memory, but each token reads only a few rows of it */
+    static Plan plan(PhoneSpec phone, long fileSize, long kvPerToken, int ctxTrain, double measuredBw,
+                     long tableBytes) {
         if (kvPerToken <= 0) {
             kvPerToken = Math.max(16 * 1024, fileSize / 10000);   // a rough stand-in
         }
@@ -79,8 +86,9 @@ final class Planner {
         if (p.fit == Fit.TIGHT) {
             p.note = "Larger than Dofit plans for on this phone. It may load, or Android may close it.";
         }
-        // Each new token reads the whole model and the conversation memory once.
-        double bytesPerToken = fileSize + kvPerToken * Math.min(p.ctx, 1024);
+        // Each new token reads the whole model (but its lookup table) and the conversation memory once.
+        double bytesPerToken = Math.max(fileSize / 4, fileSize - Math.max(0, tableBytes))
+                + kvPerToken * Math.min(p.ctx, 1024);
         p.measured = measuredBw > 0;
         double bw = p.measured ? measuredBw : phone.guessedBandwidth();
         p.tokS = bw / bytesPerToken;

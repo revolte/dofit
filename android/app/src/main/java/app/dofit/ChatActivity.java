@@ -201,7 +201,7 @@ public class ChatActivity extends Activity implements Engine.Listener {
                 }
                 endReply();
                 if (s.genTokens >= 16 && !s.stopped && s.genTokS > 0) {
-                    store.addMeasurement(Planner.bandwidthFrom(s.genTokS, model.size, model.kvPerToken, s.ctxUsed));
+                    store.addMeasurement(Planner.bandwidthFrom(s.genTokS, model.size - model.tableBytes, model.kvPerToken, s.ctxUsed));
                 }
                 if (!s.line().isEmpty()) {
                     lastSpeed = s.line();

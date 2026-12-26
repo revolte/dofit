@@ -66,6 +66,51 @@ public class Tests {
         // 2 layers x 4 KV heads x (16 + 16) x 2 bytes
         check(g.kvBytesPerToken() == 512, "gguf KV bytes per token = " + g.kvBytesPerToken());
         check(g.ctxTrain == 2048, "gguf context length");
+        check(g.tableBytes(new File(tiny).length()) == 0, "no lookup table in a plain model");
+        lookupTable();
+    }
+
+    /** A GGUF header with Gemma 4's per-layer lookup table, written by hand. */
+    static byte[] tableHeader(boolean tableLast) throws IOException {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        java.nio.ByteBuffer x = java.nio.ByteBuffer.allocate(4096).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        x.put("GGUF".getBytes("UTF-8")).putInt(3).putLong(2).putLong(1);
+        byte[] k = "general.architecture".getBytes("UTF-8"), v = "gemma4".getBytes("UTF-8");
+        x.putLong(k.length).put(k).putInt(8).putLong(v.length).put(v);
+        String[] names = tableLast ? new String[] {"blk.0.attn_q.weight", Gguf.TABLE}
+                                   : new String[] {Gguf.TABLE, "blk.0.attn_q.weight"};
+        long[] offsets = tableLast ? new long[] {0, 1024} : new long[] {0, 5000};
+        for (int i = 0; i < 2; i++) {
+            byte[] n = names[i].getBytes("UTF-8");
+            x.putLong(n.length).put(n).putInt(1).putLong(16).putInt(0).putLong(offsets[i]);
+        }
+        b.write(x.array(), 0, x.position());
+        return b.toByteArray();
+    }
+
+    static void lookupTable() throws IOException {
+        Gguf mid = Gguf.read(new java.io.ByteArrayInputStream(tableHeader(false)));
+        check(mid.arch.equals("gemma4") && mid.tableBytes(1 << 20) == 5000, "lookup table: gap to the next tensor = "
+                + mid.tableBytes(1 << 20));
+        byte[] h = tableHeader(true);
+        Gguf last = Gguf.read(new java.io.ByteArrayInputStream(h));
+        long start = (h.length + 31) / 32 * 32 + 1024;   // data starts at the next 32 bytes
+        check(last.tableBytes(start + 7000) == 7000, "lookup table as the last tensor: up to the end of the file = "
+                + last.tableBytes(start + 7000));
+        byte[] cut = Arrays.copyOf(h, h.length - 10);    // a remote header cut off in the tensor list
+        Gguf c = Gguf.read(new java.io.ByteArrayInputStream(cut));
+        check(c.arch.equals("gemma4") && c.tableBytes(1 << 20) == 0, "a cut-off tensor list keeps the metadata");
+        File real = new File(System.getProperty("user.home"),
+                ".cache/dofit/models/unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-Q4_K_M.gguf");
+        if (real.isFile()) {   // the real file, when this computer has it
+            FileInputStream in = new FileInputStream(real);
+            Gguf g = Gguf.read(in);
+            in.close();
+            Hub.Model m = Hub.suggested().get(Hub.suggested().size() - 1);
+            check(g.tableBytes(real.length()) == m.tableBytes && g.kvBytesPerToken() == m.kvPerToken
+                    && real.length() == m.size, "Gemma 4 E2B: the suggested entry matches the file ("
+                    + g.tableBytes(real.length()) + " table bytes)");
+        }
     }
 
     static File fakePhone(String cpuinfo, long[] freqs, long memTotalKb, long memAvailKb) throws IOException {
@@ -151,10 +196,23 @@ public class Tests {
         double bw = Planner.bandwidthFrom(20, s.get(3).size, s.get(3).kvPerToken, 500);
         Planner.Plan m = Planner.plan(eight, s.get(3).size, s.get(3).kvPerToken, s.get(3).ctxTrain, bw);
         check(m.measured && Math.abs(m.tokS - 20) < 3, "measured speed carried into estimates: " + m.tokS);
+        // Gemma 4 E2B: half the file is a lookup table, so it is estimated faster than its size says,
+        // and its measured speed gives the same bandwidth as a plain model would
+        Hub.Model g4 = s.get(s.size() - 1);
+        PhoneSpec twelve = phoneWith(12, 6, true);
+        Planner.Plan withTable = Planner.plan(twelve, g4.size, g4.kvPerToken, g4.ctxTrain, bw, g4.tableBytes);
+        Planner.Plan whole = Planner.plan(twelve, g4.size, g4.kvPerToken, g4.ctxTrain, bw);
+        check(g4.title.startsWith("Gemma 4") && withTable.tokS > 1.8 * whole.tokS && withTable.need == whole.need,
+                "Gemma 4: lookup table not read per token (" + whole.tokS + " -> " + withTable.tokS
+                + " tok/s), still counted as memory");
+        double bw4 = Planner.bandwidthFrom(20, g4.size - g4.tableBytes, g4.kvPerToken, 500);
+        check(Math.abs(Planner.plan(twelve, g4.size, g4.kvPerToken, g4.ctxTrain, bw4, g4.tableBytes).tokS - 20) < 2,
+                "Gemma 4: measured speed and estimate agree");
         // every suggested model has a plausible size and KV
         boolean sane = true;
         for (Hub.Model x : s) {
-            sane &= x.size > 300e6 && x.size < 3e9 && x.kvPerToken > 0 && x.file.endsWith(".gguf");
+            sane &= x.size > 300e6 && x.size < 3.5e9 && x.kvPerToken > 0 && x.file.endsWith(".gguf")
+                    && x.tableBytes >= 0 && x.tableBytes < x.size * 0.7;
         }
         check(sane, "suggested models look complete");
     }
