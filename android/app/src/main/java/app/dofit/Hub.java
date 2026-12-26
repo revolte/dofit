@@ -31,6 +31,8 @@ final class Hub {
         int ctxTrain;
         String blurb = "";
         boolean hybridThinking;   // Qwen3: thinks before answering unless told /no_think
+        String license = "";      // from the model card, e.g. "apache-2.0", "gemma", "llama3.2"
+        String licenseUrl = "";   // where to read it
 
         Model(String title, String repo, String file, long size, long kvPerToken, int ctxTrain,
               String blurb, boolean hybridThinking) {
@@ -72,6 +74,10 @@ final class Hub {
         m.add(new Model("Qwen3 4B Instruct", "unsloth/Qwen3-4B-Instruct-2507-GGUF",
                 "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", 2497281120L, 147456, 262144,
                 "The best answers here; for phones with 12 GB or more.", false));
+        for (Model x : m) {   // from each repo's model card, checked December 2026
+            x.license = x.repo.contains("gemma") ? "gemma" : x.repo.contains("Llama-3.2") ? "llama3.2" : "apache-2.0";
+            x.licenseUrl = licensePage(x.license, HF + "/" + x.repo);
+        }
         return m;
     }
 
@@ -104,7 +110,83 @@ final class Hub {
 
     /** The single-file GGUF models in a repository (no helper files, no split files). */
     static List<Model> files(String repo) throws IOException {
-        return parseFiles(repo, getText(HF + "/api/models/" + encodePath(repo) + "/tree/main?recursive=true"));
+        List<Model> out = parseFiles(repo, getText(HF + "/api/models/" + encodePath(repo) + "/tree/main?recursive=true"));
+        String[] lic = {"", HF + "/" + repo};
+        try {
+            lic = parseLicense(repo, getText(HF + "/api/models/" + encodePath(repo)));
+        } catch (IOException | RuntimeException e) {
+            // shown as "not stated": the files can still be listed
+        }
+        for (Model m : out) {
+            m.license = lic[0];
+            m.licenseUrl = lic[1];
+        }
+        return out;
+    }
+
+    // ---- licenses -----------------------------------------------------------------------
+
+    /** Licenses that let anyone use, change and share the model; the others have terms. */
+    static boolean openLicense(String name) {
+        return java.util.Arrays.asList("apache-2.0", "mit", "bsd-2-clause", "bsd-3-clause", "cc-by-4.0",
+                "cc0-1.0", "openrail", "openrail++").contains(name.toLowerCase(Locale.US));
+    }
+
+    static String licensePage(String name, String fallback) {
+        if (name.equals("gemma")) {
+            return "https://ai.google.dev/gemma/terms";
+        }
+        if (name.matches("llama3\\.[1-3]")) {
+            return "https://www.llama.com/llama3_" + name.substring(7) + "/license/";
+        }
+        if (name.equals("llama3") || name.equals("llama4")) {
+            return "https://www.llama.com/" + name + "/license/";
+        }
+        return fallback;
+    }
+
+    /** {license name or "", page to read it} from a model's Hugging Face card (/api/models/REPO). */
+    static String[] parseLicense(String repo, String body) {
+        String page = HF + "/" + repo;
+        Map<String, Object> d = Json.obj(Json.parse(body));
+        Map<String, Object> card = d.get("cardData") == null ? new java.util.HashMap<String, Object>()
+                : Json.obj(d.get("cardData"));
+        String name = Json.str(card.get("license"));
+        if (name == null && d.get("tags") != null) {
+            for (Object t : Json.arr(d.get("tags"))) {
+                String tag = Json.str(t);
+                if (tag != null && tag.startsWith("license:")) {
+                    name = tag.substring(8);
+                    break;
+                }
+            }
+        }
+        if ("other".equals(name) && Json.str(card.get("license_name")) != null) {
+            name = Json.str(card.get("license_name"));
+        }
+        name = name == null ? "" : name;
+        String link = Json.str(card.get("license_link"));
+        if (link == null) {
+            link = licensePage(name, page);
+        } else if (!link.startsWith("http")) {
+            link = page + "/blob/main/" + link.replaceFirst("^\\./", "");
+        }
+        return new String[] {name, link};
+    }
+
+    /** One line for a model card: "License: apache-2.0", or a warning to read the terms. */
+    static String licenseLabel(Model m) {
+        if (m.repo.isEmpty()) {
+            return "";
+        }
+        if (m.license.isEmpty()) {
+            return "License: not known here. Tap to check the model's page before using it.";
+        }
+        if (openLicense(m.license)) {
+            return "License: " + m.license + " (open)";
+        }
+        String s = "License: " + m.license + ", with its own terms. Tap to read them before using it.";
+        return m.license.startsWith("llama") ? s + " Built with Llama." : s;
     }
 
     static List<Model> parseFiles(String repo, String body) {

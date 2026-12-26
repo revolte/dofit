@@ -41,6 +41,7 @@ public class Tests {
         planner();
         cpuLimit();
         hub();
+        licenses();
         download(tiny);
         visible();
         markdown();
@@ -181,6 +182,31 @@ public class Tests {
         PhoneSpec p = new PhoneSpec();
         p.bigCores = 8;
         check(p.threads() == 6, "at most 6 threads");
+    }
+
+    static void licenses() {
+        String[] a = Hub.parseLicense("Qwen/Qwen3-1.7B-GGUF", "{\"cardData\":{\"license\":\"apache-2.0\","
+                + "\"license_link\":\"https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/blob/main/LICENSE\"},\"tags\":[]}");
+        check(a[0].equals("apache-2.0") && Hub.openLicense(a[0]), "open license from the card");
+        String[] g = Hub.parseLicense("unsloth/gemma-3-1b-it-GGUF", "{\"cardData\":{},\"tags\":[\"gguf\",\"license:gemma\"]}");
+        check(g[0].equals("gemma") && g[1].equals("https://ai.google.dev/gemma/terms") && !Hub.openLicense(g[0]),
+                "license from tags, with its terms page: " + g[1]);
+        String[] l = Hub.parseLicense("x/y", "{\"cardData\":{\"license\":\"llama3.2\"}}");
+        check(l[1].equals("https://www.llama.com/llama3_2/license/"), "Llama 3.2 license page: " + l[1]);
+        String[] o = Hub.parseLicense("x/y", "{\"cardData\":{\"license\":\"other\",\"license_name\":\"qwen-research\","
+                + "\"license_link\":\"./LICENSE\"}}");
+        check(o[0].equals("qwen-research") && o[1].equals("https://huggingface.co/x/y/blob/main/LICENSE"),
+                "other license: its name and a relative link: " + o[1]);
+        Hub.Model m = Hub.suggested().get(2);   // Llama 3.2 1B
+        check(Hub.licenseLabel(m).contains("Built with Llama") && Hub.licenseLabel(m).contains("terms"),
+                "Llama model card says Built with Llama: " + Hub.licenseLabel(m));
+        boolean all = true;
+        for (Hub.Model s : Hub.suggested()) {
+            all &= !s.license.isEmpty() && s.licenseUrl.startsWith("https://");
+        }
+        check(all, "every suggested model has a license and a page");
+        check(Licenses.TEXT.contains("The ggml authors") && Licenses.TEXT.contains("Andrei Betlen"),
+                "license notices of the engine's code");
     }
 
     static void hub() {

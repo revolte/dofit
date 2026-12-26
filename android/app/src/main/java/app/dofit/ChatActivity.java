@@ -99,7 +99,8 @@ public class ChatActivity extends Activity implements Engine.Listener {
         root.addView(bar);
         setContentView(root);
 
-        addNote("Everything runs on this phone. Long chats get slower and the model forgets the oldest messages first.");
+        addNote("Everything runs on this phone. Long chats get slower and the model forgets the oldest messages first. "
+                + "Local models can be confidently wrong: check facts that matter.");
         startEngine();
     }
 

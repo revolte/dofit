@@ -161,7 +161,9 @@ final class Store {
                         .append(q("size")).append(':').append(m.size).append(',')
                         .append(q("kv")).append(':').append(m.kvPerToken).append(',')
                         .append(q("ctx")).append(':').append(m.ctxTrain).append(',')
-                        .append(q("think")).append(':').append(m.hybridThinking)
+                        .append(q("think")).append(':').append(m.hybridThinking).append(',')
+                        .append(q("lic")).append(':').append(q(m.license)).append(',')
+                        .append(q("licUrl")).append(':').append(q(m.licenseUrl))
                         .append('}');
             }
         }
@@ -176,6 +178,10 @@ final class Store {
                 Hub.Model m = new Hub.Model(Json.str(f.get("title")), Json.str(f.get("repo")),
                         Json.str(f.get("file")), Json.num(f.get("size"), 0), Json.num(f.get("kv"), 0),
                         (int) Json.num(f.get("ctx"), 0), "", Boolean.TRUE.equals(f.get("think")));
+                if (Json.str(f.get("lic")) != null) {   // saved by 0.1.7 and later
+                    m.license = Json.str(f.get("lic"));
+                    m.licenseUrl = Json.str(f.get("licUrl")) == null ? "" : Json.str(f.get("licUrl"));
+                }
                 if (m.title != null && m.repo != null && m.file != null) {
                     custom.put(m.key(), m);
                 }

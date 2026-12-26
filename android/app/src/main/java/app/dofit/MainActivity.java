@@ -111,8 +111,15 @@ public class MainActivity extends Activity {
         TextView foot = Ui.text(this, "Models run on this phone with llama.cpp. Your chats stay on the phone; "
                 + "the internet is only used to download models.\n\nDofit for Android " + version()
                 + " · made by " + AUTHOR + " · github.com/revolte/dofit", 12, Ui.DIM, false);
-        foot.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 24));
+        foot.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
         root.addView(foot);
+        root.addView(Ui.button(this, "Open-source licenses", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                showLicenses();
+            }
+        }));
+        View gap = new View(this);
+        root.addView(gap, new LinearLayout.LayoutParams(1, Ui.dp(this, 24)));
 
         setContentView(scroll);
     }
@@ -185,6 +192,25 @@ public class MainActivity extends Activity {
         phoneBox.addView(c);
     }
 
+    private void openPage(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (RuntimeException e) {   // no browser
+            Toast.makeText(this, url, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showLicenses() {
+        ScrollView sv = new ScrollView(this);
+        TextView t = Ui.text(this, Licenses.TEXT, 12, Ui.TEXT, false);
+        int p = Ui.dp(this, 20);
+        t.setPadding(p, p, p, p);
+        t.setTextIsSelectable(true);
+        sv.addView(t);
+        new AlertDialog.Builder(this).setTitle("Open-source licenses").setView(sv)
+                .setPositiveButton("Close", null).show();
+    }
+
     private void renderModels() {
         modelsBox.removeAllViews();
         for (final Hub.Model m : store.models()) {
@@ -214,6 +240,19 @@ public class MainActivity extends Activity {
             c.addView(Ui.text(this, plan.note, 13, Ui.TIGHT, false));
         }
         c.addView(Ui.text(this, src, 12, Ui.DIM, false));
+        String lic = Hub.licenseLabel(m);
+        if (!lic.isEmpty()) {
+            boolean open = Hub.openLicense(m.license);
+            TextView lt = Ui.text(this, lic, 12, open ? Ui.DIM : Ui.TIGHT, false);
+            if (!m.licenseUrl.isEmpty()) {
+                lt.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        openPage(m.licenseUrl);
+                    }
+                });
+            }
+            c.addView(lt);
+        }
 
         Store.Job job;
         synchronized (store.jobs) {
