@@ -68,6 +68,30 @@ public class Tests {
         check(g.ctxTrain == 2048, "gguf context length");
         check(g.tableBytes(new File(tiny).length()) == 0, "no lookup table in a plain model");
         lookupTable();
+        notWholeModels(tiny);
+    }
+
+    /** A GGUF header with only string keys and no tensors, written by hand. */
+    static byte[] keysHeader(String... kv) throws IOException {
+        java.nio.ByteBuffer x = java.nio.ByteBuffer.allocate(4096).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        x.put("GGUF".getBytes("UTF-8")).putInt(3).putLong(0).putLong(kv.length / 2);
+        for (int i = 0; i < kv.length; i += 2) {
+            byte[] k = kv[i].getBytes("UTF-8"), v = kv[i + 1].getBytes("UTF-8");
+            x.putLong(k.length).put(k).putInt(8).putLong(v.length).put(v);
+        }
+        return java.util.Arrays.copyOf(x.array(), x.position());
+    }
+
+    /** A LoRA adapter (seen on a phone: "Qwen4-35B-A3B-Uncensored-LoRA", which stopped with "key not
+     *  found in model: qwen4exp.context_length") is told apart from a model before the engine runs. */
+    static void notWholeModels(String tiny) throws IOException {
+        Gguf lora = Gguf.read(new java.io.ByteArrayInputStream(keysHeader(
+                "general.architecture", "qwen4exp", "general.type", "adapter", "adapter.type", "lora")));
+        check(lora.adapter && lora.cannotChat().equals(Gguf.ADAPTER), "a LoRA adapter can't chat by itself");
+        Gguf bare = Gguf.read(new java.io.ByteArrayInputStream(keysHeader("general.architecture", "qwen4exp")));
+        check(bare.cannotChat().equals(Gguf.INCOMPLETE), "a file without the model's settings can't chat by itself");
+        check(Gguf.cannotChat(new File(tiny)).isEmpty(), "a whole model can chat");
+        check(Gguf.cannotChat(new File(tiny + ".missing")).isEmpty(), "an unreadable file is left to the engine");
     }
 
     /** A GGUF header with Gemma 4's per-layer lookup table, written by hand. */

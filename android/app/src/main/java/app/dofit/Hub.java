@@ -34,6 +34,7 @@ final class Hub {
         boolean hybridThinking;   // Qwen3: thinks before answering unless told /no_think
         String license = "";      // from the model card, e.g. "apache-2.0", "gemma", "llama3.2"
         String licenseUrl = "";   // where to read it
+        String cannotChat = "";   // why the file can't chat by itself (a LoRA adapter, ...), or ""
 
         Model(String title, String repo, String file, long size, long kvPerToken, int ctxTrain,
               String blurb, boolean hybridThinking) {

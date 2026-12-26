@@ -15,6 +15,8 @@ import java.util.Map;
 final class Gguf {
     String arch = "";
     String name = "";
+    String type = "";       // general.type: "model", or "adapter" for a LoRA adapter
+    boolean adapter;        // a LoRA adapter: only changes to another model, it can't chat alone
     int layers;
     int ctxTrain;
     int embd;
@@ -50,6 +52,37 @@ final class Gguf {
         return (long) layers * kvh * (k + v) * 2L;
     }
 
+    static final String ADAPTER = "This file is a LoRA adapter, not a whole model: it only holds changes "
+            + "made to another model, so it can't chat by itself. Look for the version with the changes "
+            + "merged in (a full GGUF of the model), or use the original model.";
+    static final String INCOMPLETE = "This file does not hold a whole model's settings, so it can't chat by "
+            + "itself. It may be a helper or adapter file; look for the full model file.";
+
+    /** Why this file can't chat by itself ("" when it looks like a whole model). */
+    String cannotChat() {
+        if (adapter) {
+            return ADAPTER;
+        }
+        if (!arch.isEmpty() && layers == 0 && ctxTrain == 0) {
+            return INCOMPLETE;   // llama.cpp needs <arch>.context_length and block_count
+        }
+        return "";
+    }
+
+    /** The same for a file on the phone ("" when it can't be read: let the engine try). */
+    static String cannotChat(java.io.File f) {
+        try {
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            try {
+                return read(in).cannotChat();
+            } finally {
+                in.close();
+            }
+        } catch (IOException | RuntimeException e) {
+            return "";
+        }
+    }
+
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     static Gguf read(InputStream raw) throws IOException {
@@ -76,6 +109,8 @@ final class Gguf {
         Gguf g = new Gguf();
         g.arch = s(kv.get("general.architecture"));
         g.name = s(kv.get("general.name"));
+        g.type = s(kv.get("general.type"));
+        g.adapter = "adapter".equals(g.type) || kv.containsKey("adapter.type");
         String a = g.arch + ".";
         g.layers = n(kv.get(a + "block_count"));
         g.ctxTrain = n(kv.get(a + "context_length"));

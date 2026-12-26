@@ -107,6 +107,10 @@ public class ChatActivity extends Activity implements Engine.Listener {
     // ---- engine ----------------------------------------------------------------------
 
     private void startEngine() {
+        if (!model.cannotChat.isEmpty()) {   // a LoRA adapter or another file that is not a whole model
+            showError(model.cannotChat);
+            return;
+        }
         store.refreshPhone();
         plan = store.plan(model);
         if (variants == null) {
@@ -238,6 +242,8 @@ public class ChatActivity extends Activity implements Engine.Listener {
 
     @Override
     public void onExit(final int code, final boolean ready, final String tail) {
+        // a file that did not load may not be a whole model (imported before Dofit checked for that)
+        final String notModel = ready ? "" : Gguf.cannotChat(store.fileFor(model));
         ui.post(new Runnable() {
             public void run() {
                 if (closing) {
@@ -251,6 +257,10 @@ public class ChatActivity extends Activity implements Engine.Listener {
                     return;
                 }
                 endReply();
+                if (!notModel.isEmpty()) {
+                    showError(notModel + (tail.isEmpty() ? "" : "\n\nDetails: " + lastLines(tail, 3)));
+                    return;
+                }
                 String why = Engine.exitReason(code, ready);
                 showError(why + (tail.isEmpty() ? "" : "\n\nDetails: " + lastLines(tail, 3)) + "\n\nTap Restart to load it again.");
             }

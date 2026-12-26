@@ -254,6 +254,10 @@ public class MainActivity extends Activity {
             c.addView(lt);
         }
 
+        if (!m.cannotChat.isEmpty()) {
+            c.addView(Ui.text(this, m.cannotChat, 13, Ui.NO, false));
+        }
+
         Store.Job job;
         synchronized (store.jobs) {
             job = store.jobs.get(m.key());
@@ -274,13 +278,15 @@ public class MainActivity extends Activity {
                 }
             }));
         } else if (store.isDownloaded(m)) {
-            buttons.addView(Ui.button(this, "Chat", true, new View.OnClickListener() {
-                public void onClick(View v) {
-                    Intent i = new Intent(MainActivity.this, ChatActivity.class);
-                    i.putExtra("model", m.key());
-                    startActivity(i);
-                }
-            }));
+            if (m.cannotChat.isEmpty()) {
+                buttons.addView(Ui.button(this, "Chat", true, new View.OnClickListener() {
+                    public void onClick(View v) {
+                        Intent i = new Intent(MainActivity.this, ChatActivity.class);
+                        i.putExtra("model", m.key());
+                        startActivity(i);
+                    }
+                }));
+            }
             buttons.addView(Ui.button(this, "Delete", false, new View.OnClickListener() {
                 public void onClick(View v) {
                     confirmDelete(m);
@@ -291,12 +297,14 @@ public class MainActivity extends Activity {
                 c.addView(Ui.text(this, job.error, 13, Ui.NO, false));
             }
             boolean resumable = new File(store.fileFor(m).getPath() + ".part").exists();
-            buttons.addView(Ui.button(this, resumable ? "Continue download" : "Download", plan.fit != Planner.Fit.NO,
-                    new View.OnClickListener() {
-                        public void onClick(View v) {
-                            startDownload(m);
-                        }
-                    }));
+            if (m.cannotChat.isEmpty()) {
+                buttons.addView(Ui.button(this, resumable ? "Continue download" : "Download", plan.fit != Planner.Fit.NO,
+                        new View.OnClickListener() {
+                            public void onClick(View v) {
+                                startDownload(m);
+                            }
+                        }));
+            }
             if (!m.repo.isEmpty() && !isSuggested(m)) {
                 buttons.addView(Ui.button(this, "Remove", false, new View.OnClickListener() {
                     public void onClick(View v) {
@@ -403,6 +411,7 @@ public class MainActivity extends Activity {
                     m.kvPerToken = g.kvBytesPerToken();
                 }
                 m.tableBytes = g.tableBytes(f.length());
+                m.cannotChat = g.cannotChat();
                 if (g.ctxTrain > 0) {
                     m.ctxTrain = g.ctxTrain;
                 }
@@ -492,6 +501,7 @@ public class MainActivity extends Activity {
                                 f.tableBytes = files.get(0).size > 0
                                         ? (long) ((double) table * f.size / files.get(0).size) : 0;
                                 f.ctxTrain = g.ctxTrain;
+                                f.cannotChat = g.cannotChat();   // a repo of LoRA adapters
                                 f.hybridThinking = g.name.toLowerCase(Locale.US).startsWith("qwen3")
                                         && !g.name.toLowerCase(Locale.US).contains("instruct");
                             }

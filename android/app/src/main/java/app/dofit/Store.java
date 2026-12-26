@@ -164,7 +164,8 @@ final class Store {
                         .append(q("ctx")).append(':').append(m.ctxTrain).append(',')
                         .append(q("think")).append(':').append(m.hybridThinking).append(',')
                         .append(q("lic")).append(':').append(q(m.license)).append(',')
-                        .append(q("licUrl")).append(':').append(q(m.licenseUrl))
+                        .append(q("licUrl")).append(':').append(q(m.licenseUrl)).append(',')
+                        .append(q("bad")).append(':').append(q(m.cannotChat))
                         .append('}');
             }
         }
@@ -180,6 +181,7 @@ final class Store {
                         Json.str(f.get("file")), Json.num(f.get("size"), 0), Json.num(f.get("kv"), 0),
                         (int) Json.num(f.get("ctx"), 0), "", Boolean.TRUE.equals(f.get("think")));
                 m.tableBytes = Json.num(f.get("tbl"), 0);   // saved by 0.1.9 and later
+                m.cannotChat = Json.str(f.get("bad")) == null ? "" : Json.str(f.get("bad"));   // 0.1.10
                 if (Json.str(f.get("lic")) != null) {   // saved by 0.1.7 and later
                     m.license = Json.str(f.get("lic"));
                     m.licenseUrl = Json.str(f.get("licUrl")) == null ? "" : Json.str(f.get("licUrl"));
