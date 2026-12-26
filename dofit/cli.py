@@ -197,6 +197,9 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
     lo, hi = planner.speed_range(best)
     print(f"  speed    : ~{best.est_tok_s:.1f} tok/s at chat start (likely {lo:.0f}-{hi:.0f}), "
           f"~{best.est_tok_s_long:.1f} tok/s at {planner.DEPTH_LONG // 1024}k context")
+    from . import history
+    if history.measured_line(p, hw, best):
+        print(f"  measured : {history.measured_line(p, hw, best)}")
     if hw.gpus:
         mc = planner.max_context(p, hw)
         print(f"  max ctx fully on GPU (q8_0 KV): {mc or 'does not fit'}")

@@ -21,7 +21,7 @@ import sys
 import time
 import urllib.error
 
-from . import engines, hardware, helper, hf, planner
+from . import engines, hardware, helper, hf, history, planner
 from .bench import _get, find_server
 from .cli import gb, machine_warnings, resolve
 from .gguf_reader import read_gguf, shard_paths
@@ -132,7 +132,7 @@ def parallel_slots(extra):
     return 1
 
 
-def describe(p, plan):
+def describe(p, plan, hw=None):
     lo, hi = planner.speed_range(plan)
     ws = plan.breakdown.get("ram_working_set", plan.ram_bytes)
     print(f"  plan   : {plan.strategy}")
@@ -147,6 +147,8 @@ def describe(p, plan):
     print(f"  speed  : ~{plan.est_tok_s:.0f} tok/s (likely {lo:.0f}-{hi:.0f}), "
           f"~{plan.est_tok_s_long:.0f} tok/s once the chat reaches "
           f"{planner.DEPTH_LONG // 1024}k tokens")
+    if hw and history.measured_line(p, hw, plan):
+        print(f"  measured: {history.measured_line(p, hw, plan)}")
     for n in plan.notes:
         print(f"  note   : {n}")
 
@@ -335,6 +337,8 @@ def main(argv=None):
                     metavar="MB", help="GPU memory to leave free (default %(default)s)")
     ap.add_argument("--retries", type=int, default=4,
                     help="back-off steps to try if the GPU runs out of memory")
+    ap.add_argument("--forget", action="store_true",
+                    help="try the planned placement again, although an earlier run had to back off from it")
     ap.add_argument("--server", help="path to llama-server (llama.cpp or ik_llama.cpp)")
     ap.add_argument("--engine", choices=["auto", "ik", "llama.cpp"], default="auto",
                     help="auto: llama.cpp, falling back to ik_llama.cpp")
@@ -417,6 +421,15 @@ def main(argv=None):
                               launch_reserve(p, mtp, reserve, parallel_slots(extra)), a.dry_run,
                               asked=a.moe_cache == "on")
 
+    # a placement that did not start before: begin with the one that did
+    past = None
+    if hw.gpus:
+        past = history.key(p, hw, plan, server, [mtp, a.helper or "", a.vram_reserve, extra])
+        if a.forget:
+            history.forget(past)
+        plan = history.recall(past, p, hw, plan) or plan
+    planned, planned_with = plan, server
+
     print(f"dofit: {p.name} ({p.n_params_b:.1f}B, {p.quant}, {gb(p.total_bytes)})")
     free = f"RAM {gb(hw.ram_available)} free"
     if hw.phone and hw.ram_available > hw.phone.ram_free_now:
@@ -426,7 +439,7 @@ def main(argv=None):
         free += f", GPU {gb(hw.vram_free)} free"
     print(f"  machine: {free}, {threads} threads | speed calibration: {planner.CAL['source']}")
     machine_warnings(hw, indent="  ")
-    describe(p, plan)
+    describe(p, plan, hw)
     if small:
         helper.describe(small, p)
     print(f"  engine : {'ik_llama.cpp' if kind == 'ik' else 'llama.cpp'} ({server})"
@@ -512,6 +525,8 @@ def main(argv=None):
                   else f"GPU layers {plan.ngl} -> {smaller.ngl}")
         print(f"  GPU ran out of memory; backing off: {change}")
         plan = smaller
+    if past and server == planned_with and plan is not planned:
+        history.remember(past, hw, plan)      # the next run starts here at once
 
     if a.host not in LOOPBACK and "--api-key" not in extra:
         print(f"  WARNING: --host {a.host} lets other devices on your network use this server, "

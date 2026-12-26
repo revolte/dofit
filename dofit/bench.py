@@ -353,7 +353,7 @@ def main(argv=None):
                                 n_ubatch=plan.n_ubatch, moe_cache=plan.moe_cache_mib * MiB)
         report(m, p, plan, pred, meas)
         with open(a.out, "a", encoding="utf-8") as f:
-            f.write(json.dumps(shareable({"model": m, "machine": machine_info(hw), "time": time.strftime("%F %T"),
+            f.write(json.dumps(shareable({"model": m, "name": p.name, "bytes": p.total_bytes, "machine": machine_info(hw), "time": time.strftime("%F %T"),
                                 "plan": vars(plan), "predicted": pred,
                                 "measured": meas, "threads": threads,
                                 "extra": a.extra, "cold": a.cold, "state": state,
