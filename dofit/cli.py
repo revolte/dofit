@@ -217,7 +217,7 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
 
 
 SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama",
-            "lmstudio": "lmstudio", "setup": "setup", "gui": "gui", "code": "codecheck"}
+            "lmstudio": "lmstudio", "setup": "setup", "gui": "gui", "code": "codecheck", "share": "share"}
 HELP = {"plan": "show the best way to run one model on this (or another) machine",
         "ollama": "plan Ollama's models; --apply MODEL gives Ollama a tuned copy",
         "hw": "show detected hardware",
@@ -225,6 +225,7 @@ HELP = {"plan": "show the best way to run one model on this (or another) machine
         "recommend": "rank Hugging Face models that fit this machine",
         "probe": "measure this machine's speed once (~70 s) for better estimates",
         "bench": "measure a plan against llama-server (for developers)",
+        "share": "share this machine's measured speeds on GitHub, so estimates improve (shows all first)",
         "jan": "write dofit's plan into the Jan app's model settings (jan.ai)",
         "lmstudio": "write dofit's plan into LM Studio's model load settings (lmstudio.ai)",
         "setup": "tune every model in Jan, Ollama and LM Studio at once",

@@ -180,6 +180,7 @@ the GPU is held below its usual power: models then run much slower than planned.
 | `dofit jan [--apply MODEL \| --all] [--add FILE.gguf] [--undo MODEL]` | Uses dofit's plan in the [Jan](https://jan.ai) chat app. Jan's defaults put every layer on the GPU, so a model bigger than the GPU fails to load; this writes GPU layers, MoE experts in RAM, batch size, KV type, MTP and the largest context that keeps 90% of the speed (up to 32k; `--ctx` for another size) into Jan's per-model settings (a backup is kept). `--add` gives Jan a GGUF already on disk without copying it. Restart Jan afterwards, and run it again if you change a model's context size in Jan. Measured: Qwen3.6-35B-A3B on an 8 GB GPU, Jan's defaults fail, with this it answers at ~25-32 tok/s. |
 | `dofit lmstudio [--apply MODEL \| --all] [--undo MODEL]` | Uses dofit's plan in [LM Studio](https://lmstudio.ai). LM Studio lets llama.cpp place a big model itself, with 4 parallel slots, 512-token prompt batches and flash attention off; this writes GPU layers, MoE experts in RAM, batch size, KV type, MTP and the largest context that keeps 90% of the speed (up to 32k; `--ctx` for another size) into LM Studio's per-model load settings (a backup is kept), used by the app's Load button and by `lms load`. Eject and load the model again afterwards. Measured: Qwen3.6-35B-A3B on an 8 GB GPU, 16-22 → 30-32 tok/s, long prompts read 2.7x faster. |
 | `dofit bench MODEL` | Runs a plan for real and compares predicted with measured memory and speed; `dofit plan` and `dofit run` then show that measured speed beside the estimate. |
+| `dofit share` | Shows this machine's measured speeds (`dofit probe`, `dofit bench`) and, on a yes, opens the filled-in results form on GitHub for you to post: estimates for machines like yours improve. Nothing is sent by Dofit itself. |
 
 **Planning for someone else's computer:** `plan` and `recommend` accept
 `--ram GB --vram GB`. For example, `dofit recommend --ram 8` answers "what can
@@ -258,6 +259,17 @@ the model with dofit's plan, prints predicted vs measured memory and speed, and 
 the file: the processor, graphics card, RAM size, system, dofit version, speeds and settings.
 Your home folder is written as `~`, so your user name is not in it; look through the file
 before you share it. Share it with the [My machine's results](https://github.com/revolte/dofit/issues/new?template=results.yml) form.
+
+Or, after `dofit probe`, simply run:
+
+```bash
+dofit share
+```
+
+It prints everything it would share: the processor, graphics card, RAM size, system, dofit and
+llama.cpp versions, `dofit probe`'s speeds and this machine's `dofit bench` results (model names,
+no folder, computer or user names). Nothing is sent: on a yes, your browser opens that form filled
+in, and you post it yourself. `dofit share --print` only prints it.
 
 ## Feedback
 
