@@ -12,6 +12,7 @@ Usage:
   dofit jan               # use dofit's plan in the Jan app
   dofit lmstudio          # use dofit's plan in LM Studio
   dofit setup             # all of the above at once, after one yes
+  dofit kb add <pack> <site|folder>   # answer from your own documents (`dofit kb --help`)
   dofit gui               # a window: local models, or Claude, ChatGPT, Gemini, ... with a key
 """
 import argparse
@@ -217,7 +218,8 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
 
 
 SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama",
-            "lmstudio": "lmstudio", "setup": "setup", "gui": "gui", "code": "codecheck", "share": "share"}
+            "lmstudio": "lmstudio", "setup": "setup", "gui": "gui", "code": "codecheck", "share": "share",
+            "kb": "kb"}
 HELP = {"plan": "show the best way to run one model on this (or another) machine",
         "ollama": "plan Ollama's models; --apply MODEL gives Ollama a tuned copy",
         "hw": "show detected hardware",
@@ -230,6 +232,7 @@ HELP = {"plan": "show the best way to run one model on this (or another) machine
         "lmstudio": "write dofit's plan into LM Studio's model load settings (lmstudio.ai)",
         "setup": "tune every model in Jan, Ollama and LM Studio at once",
         "gui": "open the Dofit window: run a local model or chat with a cloud AI",
+        "kb": "knowledge packs: answer from your own documents and websites, with sources",
         "code": "the AI writes code (Python, JavaScript, C, C++) and tests, Dofit runs them and has the AI fix failures"}
 
 
