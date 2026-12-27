@@ -189,15 +189,31 @@ def from_html(raw, encoding=None):
 
 
 # ------------------------------------------------------------------------ PDF --
+_POPPLER = {}
+
+
+def is_poppler(exe):
+    """Poppler's pdftotext, not the older xpdf one (shipped with some Windows tools), whose
+    -layout output mixed up the rows of a table in the tests on Windows."""
+    if exe not in _POPPLER:
+        try:
+            r = subprocess.run([exe, "-v"], capture_output=True, timeout=20)
+            _POPPLER[exe] = b"poppler" in (r.stdout + r.stderr).lower()
+        except (OSError, subprocess.TimeoutExpired):
+            _POPPLER[exe] = False
+    return _POPPLER[exe]
+
+
 def pdf_tool():
-    """'pdftotext', 'pypdf' or None."""
-    if shutil.which("pdftotext"):
+    """'pdftotext' (Poppler's), 'pypdf', 'pdftotext' (another one), or None."""
+    exe = shutil.which("pdftotext")
+    if exe and is_poppler(exe):
         return "pdftotext"
     try:
         import pypdf  # noqa: F401  (optional)
         return "pypdf"
     except ImportError:
-        return None
+        return "pdftotext" if exe else None
 
 
 PDF_HINT = ("PDFs need pdftotext: install poppler-utils (Linux: sudo apt install poppler-utils; "
