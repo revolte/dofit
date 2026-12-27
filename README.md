@@ -156,10 +156,65 @@ install; on Linux, tkinter may be a separate package (`sudo apt install python3-
   `~/.config/dofit/gui.json`, readable only by you.
 
 The chat on the right talks to whichever tab is open, and shows a model's reasoning in grey.
+**Knowledge** above it picks a [knowledge pack](#answer-from-your-own-documents-knowledge-packs) for
+the local model to answer from, with its sources under each answer.
 
 `dofit gui --shortcut` adds Dofit to your app menu (Show Apps on GNOME, the menu on KDE and
 others) or, on Windows, to the Start menu, so you can open it without a terminal.
 `dofit gui --remove-shortcut` takes it away.
+
+## Answer from your own documents (knowledge packs)
+
+A model only knows what it learned in training: it has never read your suppliers' catalogues,
+manuals or spare parts lists, and guesses part numbers with confidence. A **knowledge pack**
+gives it those documents. Dofit reads them once, cuts them into passages and indexes them; for
+each question it finds the best passages and gives them to the model with the question, and
+the answer names its sources. Everything stays on your computer, and the model file is not
+changed, so any model can use any pack.
+
+```bash
+dofit kb add suppliers example.com            # a website: its pages and the PDFs, Word and Excel files it links to
+dofit kb add suppliers ~/Documents/catalogues # a folder (PDF, .docx, .xlsx, .csv, .txt, .md, .html)
+dofit kb search suppliers "CF2-0047"          # the passages that match, without a model
+
+dofit run hf:Qwen/Qwen3-8B-GGUF:Q4_K_M        # any model, in another terminal
+dofit kb ask suppliers "Which gasket fits the CF-200 lid, and its price?"
+dofit kb serve suppliers                      # then chat at http://localhost:8081
+```
+
+- **Websites:** Dofit starts at the address, reads the site's sitemap and follows links on the
+  same site, obeys robots.txt, waits half a second between requests and skips shop pages (cart,
+  account, sorting). Documents linked on other servers, such as a maker's catalogue, are
+  downloaded too (`--same-site` to stop that). Menus, footers and text repeated on every page
+  are left out. `dofit kb update suppliers` reads every source again and only re-indexes what
+  changed; documents gone from the site or folder leave the pack.
+- **Tables stay whole:** each row of a table (web page, Word, Excel, or a PDF read with
+  `pdftotext -layout`) stays on one line, a long table is cut between rows with its header
+  repeated, and a passage never spans two PDF pages, so a source says which page.
+- **Search:** exact words find part numbers and model codes, written with or without their
+  separators (`LLG-6.263.500`, `6.263.500`, `6263500`); a small embedding model
+  ([Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF), about 640 MB,
+  downloaded once and run by llama-server, on the GPU when 2.5 GB are free) finds passages
+  that say the same thing in other words or another language. A passage holding a code from
+  the question comes first. Without llama-server, word search alone works; `--embed none`
+  chooses it, `--embed hf:<repo>:<quant>` another embedding model.
+- **Chatting:** `dofit kb serve` puts the pack between you and the model `dofit run` started:
+  open http://localhost:8081 for llama-server's chat page, or point any OpenAI-compatible app at
+  http://localhost:8081/v1. Each answer ends with the sources it cited. In the window, choose
+  the pack under **Knowledge** (used with Local AI only, so documents are never sent to a
+  cloud service).
+- **Sharing:** `dofit kb export suppliers` writes one file (`suppliers.dofit-pack.zip`: the
+  passages and their index; `--with-files` adds the downloaded originals). It lists the
+  sources first: everything in those documents goes with the file, so keep price lists and
+  client documents in a separate pack. The other person runs `dofit kb import
+  suppliers.dofit-pack.zip` and uses it with any model. Folder paths of your computer are not
+  in the file, only file names.
+- **Where packs are kept:** `~/.local/share/dofit/knowledge` (Windows:
+  `%LOCALAPPDATA%\dofit\knowledge`, or `DOFIT_KB_DIR`); give a path instead of a name to keep
+  a pack in a folder of your choice. `dofit kb list`, `info`, `remove` and `delete` manage them.
+- **PDFs** need `pdftotext` (`sudo apt install poppler-utils`, `brew install poppler`, `winget
+  install oschwartz10612.Poppler`) or `pip install pypdf`. Scanned PDFs without a text layer
+  are listed as not read: Dofit does not read text in images.
 
 ## Commands
 
@@ -173,6 +228,7 @@ the GPU is held below its usual power: models then run much slower than planned.
 | `dofit run MODEL` | Plans and starts `llama-server` (llama.cpp by default; `--engine ik` uses [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) if installed). Models with MTP heads get speculative decoding automatically (`--mtp off` to disable). Mixture-of-experts models too big for the GPU, but whose experts fit in RAM, use llama.cpp's cache of recently used experts by themselves (llama.cpp b12191 or later; `--moe-cache off` to disable): on an 8 GB GPU with 30 GB RAM, Qwen3.6-35B wrote 60-70% faster, Qwen3-30B 50-70% and gpt-oss-20b 13-18% (see results/moe-cache-2026-12-19.md). MODEL can be a `.gguf` file, an Ollama model name (e.g. `qwen3:8b`), or `hf:user/repo:QUANT` (the uploader may be left out, e.g. `hf:Qwen3-4B-GGUF:Q6_K`: the official or best-known repo of that name is used; downloaded once into `~/.cache/dofit/models` with progress; a dropped or stalled connection resumes by itself, and after Ctrl+C the same command continues; a copy already in the Hugging Face cache is reused). If the GPU runs out of memory at the start, Dofit backs off and remembers the placement that worked, so the next start does not fail first (`--forget` tries the original plan again). Use `--ctx 32768` for a longer context, `--dry-run` to only print the command, and put extra llama-server flags after `--`. Only this computer can use the server, and web pages open in your browser cannot (`--cors-origins localhost`); `--host 0.0.0.0` opens it to your network, then also add `-- --api-key SECRET`. |
 | `dofit run MODEL --helper SMALL` | Adds a small model of the same family and version that guesses the next words; the big one checks them. Measured: 6x faster on code and 2.4x on prose for a model streaming from disk, about 2x and 1.2x for a 32B model partly on the GPU, about 4x and 1.3x for one fully on it; for a mixture-of-experts model 1.6x on code, but prose about 18% slower. Example: `dofit run hf:bartowski/Qwen2.5-Coder-32B-Instruct-GGUF:Q4_K_M --helper hf:bartowski/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q8_0`. |
 | `dofit code "TASK"` | The AI writes code in **Python, JavaScript, C or C++** (the language the task names, or `--lang`; JavaScript needs Node.js, C/C++ need gcc/g++) and its tests, Dofit runs the tests and sends the failures back, up to 3 tries, then prints the code with PASSED or NOT PASSED. The AI first writes 3 answers that check each other's code, which on hard contest problems cut wrong PASSED results from 7 to 2 at about twice the time, and on 35 everyday tasks got all 35 right against 32 ([results](results/test-and-fix-ideas-2026-12-21.md)); `--answers 1` (or untick **3 answers** in the window) is faster. Uses the model `dofit run` started (or `--server` for another OpenAI-compatible server: LM Studio, Ollama, or an online service that speaks the OpenAI API, with `--key`; for Claude or Gemini use the window, which talks to them directly); `--tests my_tests.py` uses your own tests instead of the AI's. Also the **Test & fix** button in the window. On Linux with bubblewrap (`bwrap`) the code runs in a closed sandbox (no network, no access to your files, 30 s, 2 GB); elsewhere there is no sandbox, so Dofit asks before every run. Why: in a coding contest on an 8 GB laptop the best local model still got 5 of 35 everyday tasks wrong ([results](results/coding-contest-2026-12-20.md)). |
+| `dofit kb add PACK SOURCE` | Builds a knowledge pack from websites, folders or files, then `dofit kb ask`, `serve`, `search`, `export` and `import` use it (see [knowledge packs](#answer-from-your-own-documents-knowledge-packs)). |
 | `dofit plan MODEL` | Prints the plan (memory, speed, maximum context) and the llama-server command. MODEL can be a GGUF file, an Ollama name, or a Hugging Face model as `hf:<repo>:<quant>` (e.g. `hf:Qwen/Qwen3-4B-GGUF:Q4_K_M`): only its header is read, nothing is downloaded. |
 | `dofit ollama [MODEL]` | Plans each installed Ollama model. `dofit ollama --apply MODEL` gives Ollama a tuned copy (`MODEL-dofit`, sharing the same file, no extra disk space): a larger context (Ollama's default 4096 tokens refuses a few-page document) and bigger prompt batches for MoE models that do not fit on the GPU. Measured with Qwen3.6-35B-A3B on an 8 GB GPU: long prompts read 2.3x faster, context 32k instead of 4k. `--undo MODEL` deletes the copy. |
 | `dofit probe` | Measures this machine's real speeds once (~70 s, needs a small local model; with two different small ones it also measures the cost of each layer run on the CPU, which differs 2x between laptops) and saves them; estimates for this machine then use your numbers instead of defaults. Run it plugged in and in the normal or performance power mode: results from battery, a power-saving mode or that vary between repeats are not saved (`--save-anyway` keeps them). Without llama-server it measures only the disk. |

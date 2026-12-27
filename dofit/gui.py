@@ -10,7 +10,8 @@ Left, two tabs:
     dofit's plan, "Start" downloads it if needed and starts llama-server with that plan.
   - Cloud AI: Claude, ChatGPT, Gemini, Mistral, DeepSeek, Grok, Groq, OpenRouter, or any
     OpenAI-compatible server, with your API key.
-Right, a chat with whichever of the two tabs is open.
+Right, a chat with whichever of the two tabs is open. "Knowledge" there picks a knowledge pack
+(`dofit kb`): the local model then answers from your documents, naming its sources.
 
 Only the Python standard library (tkinter) is used, so it runs wherever Python runs:
 Windows, Linux and macOS. On Linux tkinter may be a separate package (python3-tk).
@@ -119,6 +120,9 @@ def model_label(spec):
 CHAT_HINT = ("To chat here: start a model on the left (Local AI), or choose a service under "
              "Cloud AI. Then type your message in the box below and press Enter.")
 INPUT_PLACEHOLDER = "Type your message here and press Enter"
+NO_PACK = "None"                   # no knowledge pack chosen
+KB_LOCAL_ONLY = ("The knowledge pack is used with Local AI only, so your documents stay on "
+                 "this computer. This answer does not use it.")
 
 
 NO_HELPER = "none (or a small model of the same family)"
@@ -268,6 +272,7 @@ class App:
         self.local_list = []
         self.helper_list = []
         self.history = []                 # [{"role", "content"}]
+        self.kb_session = None            # the open knowledge pack (kb.Session)
         self.answering = False
         self.stop_answer = False
         self.stopping = False
@@ -539,6 +544,13 @@ class App:
         self.system_var = tk.StringVar(value=self.cfg.get("last", {}).get("system", ""))
         ttk.Entry(r, textvariable=self.system_var).pack(side="left", fill="x", expand=True,
                                                         padx=(4, 0))
+        # a knowledge pack (`dofit kb add`): the local model answers from your own documents
+        ttk.Label(r, text="Knowledge:").pack(side="left", padx=(10, 0))
+        self.kb_var = tk.StringVar(value=self.cfg.get("last", {}).get("knowledge") or NO_PACK)
+        self.kb_box = ttk.Combobox(r, textvariable=self.kb_var, state="readonly", width=16,
+                                   postcommand=self._list_packs)
+        self.kb_box.pack(side="left", padx=(4, 0))
+        self._list_packs()
 
         # The message box is packed before the chat text, from the bottom up, so it always
         # shows; the chat text gets what is left (it pushed the box off small windows).
@@ -590,6 +602,26 @@ class App:
                                 spacing1=6)
         self._placeholder_on()
         self.show_hint()
+
+    def _list_packs(self):
+        from . import kb
+        try:
+            names = kb.list_packs()
+        except OSError:
+            names = []
+        self.kb_box.configure(values=[NO_PACK] + names)
+        if self.kb_var.get() not in names:
+            self.kb_var.set(NO_PACK)
+
+    def knowledge(self, name):
+        """The open knowledge pack `name` (opened on first use, in a worker thread)."""
+        from . import kb
+        if self.kb_session and self.kb_session.name != name:
+            self.kb_session.close()
+            self.kb_session = None
+        if self.kb_session is None:
+            self.kb_session = kb.Session(name)
+        return self.kb_session
 
     # ------------------------------------------------------------- local AI --
     def _detect_hw(self):
@@ -1085,13 +1117,32 @@ class App:
         self.halt_btn.configure(state="normal")
         messages = list(self.history)
         system = self.system_var.get().strip()
+        pack = self.kb_var.get()
+        pack = "" if pack == NO_PACK else pack
+        if pack and not self.is_local():
+            # your documents are not sent to a cloud service
+            self.chat_write(KB_LOCAL_ONLY + "\n", "hint")
+            pack = ""
 
         info = {}
 
         def work():
             answer, err, last = [], None, None
+            sys_text, hits = system, []
             try:
-                for what, piece in cloud.stream_chat(kind, base, key, model, messages, system,
+                if pack:
+                    from . import kb
+                    first = self.kb_session is None or self.kb_session.name != pack
+                    if first:
+                        self.ui(self.chat_write, f"(opening the knowledge pack {pack} ...)\n", "think")
+                    s = self.knowledge(pack)
+                    hits = s.passages(text)
+                    if s.problem:
+                        self.ui(self.chat_write, f"({s.problem})\n", "think")
+                        s.problem = None
+                    if hits:
+                        sys_text = (system + "\n\n" if system else "") + kb.context_text(hits)
+                for what, piece in cloud.stream_chat(kind, base, key, model, messages, sys_text,
                                                      stop=lambda: self.stop_answer, info=info):
                     if what == "text":
                         if last == "think":
@@ -1103,6 +1154,9 @@ class App:
                     last = what
             except Exception as e:
                 err = e
+            if hits and answer:
+                from . import kb
+                info["sources"] = kb.sources_text("".join(answer), hits)
             self.ui(self._answer_done, "".join(answer), err, info, text)
         self._bg(work)
 
@@ -1114,6 +1168,8 @@ class App:
         if self.stop_answer:
             self.chat_write(" [stopped]", "error")
         self.chat_write("\n")
+        if (info or {}).get("sources"):
+            self.chat_write(info["sources"].strip() + "\n", "hint")
         if answer and not full:
             self.history.append({"role": "assistant", "content": answer})
         else:                               # keep user/assistant turns alternating
@@ -1315,7 +1371,8 @@ class App:
                        "source": self.source.get(), "file": self.file_var.get().strip(),
                        "port": self.port_var.get().strip(), "system": self.system_var.get(),
                        "code_lang": self.lang_var.get(),
-                       "code_answers": 3 if self.answers_var.get() else 1}
+                       "code_answers": 3 if self.answers_var.get() else 1,
+                       "knowledge": "" if self.kb_var.get() == NO_PACK else self.kb_var.get()}
         self.cfg = cfg
         try:
             cloud.save_config(cfg)
@@ -1329,6 +1386,8 @@ class App:
             self.server.stop()
         if self.task and self.task.running():
             self.task.stop()
+        if self.kb_session:
+            self.kb_session.close()
         self.save_settings()
         self.root.destroy()
 
