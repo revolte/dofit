@@ -232,9 +232,10 @@ def load_line(done, total, secs, short=False):
 def launch(cmd, log_path, port, host, timeout=900, env=None, model_bytes=0, out=None):
     """Start llama-server; return (proc, None) once healthy or (proc, log tail).
     With `out`, a progress line is rewritten there while the model loads."""
-    log = open(log_path, "w", encoding="utf-8")
-    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                            env=dict(os.environ, **(env or {})))
+    # the server writes through its own copy of the file; ours is not needed once it started
+    with open(log_path, "w", encoding="utf-8") as log:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                env=dict(os.environ, **(env or {})))
     t0 = time.time()
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     base, peak, shown = None, 0, ""
@@ -263,7 +264,6 @@ def launch(cmd, log_path, port, host, timeout=900, env=None, model_bytes=0, out=
     while True:
         if proc.poll() is not None:
             progress(end=True)
-            log.close()
             with open(log_path, encoding="utf-8", errors="replace") as f:
                 return proc, f.read()[-3000:]
         try:
