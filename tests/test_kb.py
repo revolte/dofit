@@ -58,6 +58,18 @@ class TestText(unittest.TestCase):
         self.assertNotIn("rue des Labos", d.text)        # the footer
         self.assertIn("/cart/", d.links)
 
+    def test_text_after_a_hidden_element_is_kept(self):
+        # GitHub's pages: an aria-hidden <span> near the top hid the rest of the page
+        page = ('<html><body><a href="/"><span aria-hidden="true">*</span> Home</a>'
+                '<div hidden>secret menu</div><p>Release b13759 is the newest.</p>'
+                '<header><span aria-hidden="true">x</span>site menu</header>'
+                '<p>Second paragraph stays.</p></body></html>')
+        t = kbtext.from_html(page.encode()).text
+        self.assertIn("Release b13759 is the newest.", t)
+        self.assertIn("Second paragraph stays.", t)
+        for gone in ("secret menu", "site menu", "*"):
+            self.assertNotIn(gone, t)
+
     def test_long_table_is_cut_between_rows_with_its_header_repeated(self):
         rows = ["| Part | Description | Price |"] + [f"| P-{i:04d} | Part number {i} of the pump | {i}.00 |"
                                                     for i in range(200)]

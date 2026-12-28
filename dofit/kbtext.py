@@ -60,6 +60,7 @@ class _Html(HTMLParser):
         self.skip = 0                     # depth inside tags whose text is not content
         self.main = 0                     # depth inside <main> / role=main
         self.stack = []
+        self.skipping = []                # per open tag: whether it started a skipped part
         self.title, self.in_title, self.heading = "", False, 0
         self.links = []
         self.canonical = None
@@ -99,7 +100,10 @@ class _Html(HTMLParser):
         is_main = tag == "main" or a.get("role") == "main"
         if is_main:
             self.main += 1
-        if tag in SKIP or (a.get("aria-hidden") == "true") or "hidden" in a:
+        # aria-hidden and hidden count too, so _close needs to know which tag started a skip
+        skipped = tag in SKIP or (a.get("aria-hidden") == "true") or "hidden" in a
+        self.skipping.append(skipped)
+        if skipped:
             self.skip += 1
             return
         if self.skip:
@@ -125,14 +129,14 @@ class _Html(HTMLParser):
         # close everything opened after `tag` too (pages often leave <p> or <td> open)
         while self.stack:
             t = self.stack.pop()
-            self._close(t)
+            self._close(t, self.skipping.pop())
             if t == tag:
                 break
 
-    def _close(self, tag):
+    def _close(self, tag, skipped):
         if tag == "main" and self.main:
             self.main -= 1
-        if tag in SKIP:
+        if skipped:
             self.skip = max(0, self.skip - 1)
             return
         if self.skip:
@@ -164,7 +168,7 @@ class _Html(HTMLParser):
     def close(self):
         super().close()
         while self.stack:
-            self._close(self.stack.pop())
+            self._close(self.stack.pop(), self.skipping.pop())
         self._flush()
 
 
