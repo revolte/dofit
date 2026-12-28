@@ -617,6 +617,22 @@ class PageTests(Base):
         self.assertIn(b"Approve", body)
         self.assertEqual(self.req("/api/chats")[0], 200)
 
+    def test_without_lan_the_page_points_to_the_link_not_a_code(self):
+        srv = agentweb.make_server(self.ag, {}, lan=False, port=0, announce=lambda s: None)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        base = f"http://127.0.0.1:{srv.server_port}"
+        with urllib.request.urlopen(base + "/", timeout=30) as r:
+            body = r.read()
+        self.assertIn(b"?token=", body)
+        self.assertIn(b"dofit agent --lan", body)
+        self.assertNotIn(b"Pair this device", body)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(base + "/?token=wrong", timeout=30)
+        self.assertEqual(e.exception.code, 403)
+        self.assertIn(b"key is not right", e.exception.read())
+
     def test_token_link_and_forms_from_other_sites(self):
         r = urllib.request.Request(self.url + "/?token=" + self.srv.token)
 

@@ -304,6 +304,10 @@ class Pairing:
 
 
 def make_handler(hub, token, pairing):
+    def entry_page(msg):
+        # without --lan there is no code to type: say where the way in is instead
+        return (PAIR_PAGE if pairing else OPEN_PAGE).replace("{msg}", msg)
+
     class H(BaseHTTPRequestHandler):
         server_version = f"dofit-agent/{__version__}"
 
@@ -362,11 +366,11 @@ def make_handler(hub, token, pairing):
                 if hmac.compare_digest(q["token"][0], token):
                     return self._send(303, b"", "text/plain",
                                       {"Location": "/", "Set-Cookie": self._cookie_header()})
-                return self._send(403, PAIR_PAGE.replace("{msg}", "That link's key is not right."), "text/html")
+                return self._send(403, entry_page("That link's key is not right."), "text/html")
             who = self._authed()
             if u.path == "/":
                 if not who:
-                    return self._send(200, PAIR_PAGE.replace("{msg}", ""), "text/html")
+                    return self._send(200, entry_page(""), "text/html")
                 return self._send(200, PAGE, "text/html",
                                   {"Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; "
                                    "style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"})
@@ -472,12 +476,12 @@ def serve(agent, cfg, lan=False, port=8090, browser=True, forget=False):
         print(f"cannot use port {port}: {e}. Try --port {port + 1}.", file=sys.stderr)
         return 1
     local = f"http://127.0.0.1:{port}/?token={srv.token}"
-    print(f"dofit agent: open {local}")
+    print(f"dofit agent: open {local}", flush=True)
     if lan:
         ip = lan_ip()
         print(f"On your phone (same Wi-Fi): open http://{ip}:{port} and enter the code {srv.pairing.code}")
         print("Then use the browser menu's 'Add to Home screen' to get an icon.")
-    print(f"Model: {agent.server}. Tools: {', '.join(agent.toolbox.tools)}. Ctrl-C stops.")
+    print(f"Model: {agent.server}. Tools: {', '.join(agent.toolbox.tools)}. Ctrl-C stops.", flush=True)
     if browser:
         try:
             webbrowser.open(local)
@@ -514,6 +518,14 @@ button,select,textarea,input{font:inherit;color:inherit}
 button{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:.45em .9em;cursor:pointer}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 </style>"""
+
+OPEN_PAGE = HEAD + """</head><body><main style="max-width:420px;margin:auto;padding:24px">
+<h2>Dofit agent</h2><p style="color:var(--warn)">{msg}</p>
+<p>This browser has no key for the agent yet. Open the link that <code>dofit agent</code> printed in
+the terminal (it ends in <code>?token=...</code>), or stop the agent and start <code>dofit agent</code>
+again: it opens this page with the key.</p>
+<p style="color:var(--muted)">For a phone or another computer, start <code>dofit agent --lan</code>:
+it shows a 6-digit code to type here.</p></main></body></html>"""
 
 PAIR_PAGE = HEAD + """</head><body><main style="max-width:420px;margin:auto;padding:24px">
 <h2>Dofit agent</h2><p>Type the 6-digit code shown in the terminal on the computer.</p>
