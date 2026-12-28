@@ -216,6 +216,44 @@ dofit kb serve suppliers                      # then chat at http://localhost:80
   install oschwartz10612.Poppler`) or `pip install pypdf`. Scanned PDFs without a text layer
   are listed as not read: Dofit does not read text in images.
 
+## A local assistant for mail, the web and files (agent)
+
+`dofit agent` is an assistant that works with the model `dofit run` started: it reads and
+searches your mail, searches the web and reads pages and online PDFs, reads files in folders
+you choose, and searches your [knowledge packs](#answer-from-your-own-documents-knowledge-packs).
+It drafts and sends email and writes files only after you press **Approve** on exactly what it
+will do. Nothing goes to a cloud AI.
+
+```bash
+dofit run hf:Qwen/Qwen3-8B-GGUF:Q4_K_M --ctx 32768   # or any model that knows tool calls
+dofit agent mail add you@gmail.com      # once: tests the login, keeps it in a file only you can read
+dofit agent                             # the chat page on this computer
+dofit agent --lan                       # ... and on your phone: open the address it shows, type the code
+dofit agent chat                        # in the terminal, with y/N for each action
+```
+
+- **Models:** any that uses tools through llama-server (Qwen3, Qwen3.5/3.6, Gemma 4, gpt-oss, Llama
+  3.1+). Mail and web pages are long, so give it a context of 32k or more; older results are left
+  out when the conversation gets too long. `--model hf:...` starts the model for you.
+- **Mail:** IMAP and SMTP. Gmail and Google Workspace need IMAP turned on and an **app password**
+  (Google account > Security > 2-Step Verification > App passwords); add `--gmail` for a Workspace
+  address on your own domain, or `--imap HOST --smtp HOST:PORT` for other hosts. Reading never
+  marks mail as read. Gmail accounts can search with Gmail's words (`from:`, `newer_than:7d`, ...).
+- **Phone:** with `--lan` the page is served to the home Wi-Fi. A phone pairs once with a 6-digit
+  code from the terminal (five wrong codes make a new one), then **Add to Home screen** gives it
+  an icon. The connection is plain HTTP, fine at home but not on a public Wi-Fi.
+  `--forget-devices` makes every paired device pair again.
+- **Safety:** pages on this computer or the home network (the router, the model server) are never
+  opened, also after a redirect; files only inside `dofit agent folders` (by default Documents,
+  Downloads and Desktop); an existing file is replaced only when the approval says so. What the
+  agent reads is given to the model as data with the rule never to follow instructions in it.
+  A local model can still get things wrong, so read each approval before you press it.
+- **Other programs:** `POST /api/ask` with `{"text": "..."}` and `Authorization: Bearer KEY`
+  (`web_token` in `~/.config/dofit/agent.json`) returns the answer as JSON; approvals appear on the page.
+- **Settings:** `~/.config/dofit/agent.json`: `server`, `instructions` (your own rules for the
+  agent), `search_url` (your own SearXNG server instead of DuckDuckGo), `allow_private_web`.
+  Chats are kept in `~/.local/share/dofit/agent`. `dofit agent status` shows what it can reach.
+
 ## Commands
 
 Sizes are in decimal GB (10^9 bytes), as on Hugging Face, Ollama and LM Studio; an "8 GB" GPU
@@ -228,6 +266,7 @@ the GPU is held below its usual power: models then run much slower than planned.
 | `dofit run MODEL` | Plans and starts `llama-server` (llama.cpp by default; `--engine ik` uses [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) if installed). Models with MTP heads get speculative decoding automatically (`--mtp off` to disable). Mixture-of-experts models too big for the GPU, but whose experts fit in RAM, use llama.cpp's cache of recently used experts by themselves (llama.cpp b12191 or later; `--moe-cache off` to disable): on an 8 GB GPU with 30 GB RAM, Qwen3.6-35B wrote 60-70% faster, Qwen3-30B 50-70% and gpt-oss-20b 13-18% (see results/moe-cache-2026-12-19.md). MODEL can be a `.gguf` file, an Ollama model name (e.g. `qwen3:8b`), or `hf:user/repo:QUANT` (the uploader may be left out, e.g. `hf:Qwen3-4B-GGUF:Q6_K`: the official or best-known repo of that name is used; downloaded once into `~/.cache/dofit/models` with progress; a dropped or stalled connection resumes by itself, and after Ctrl+C the same command continues; a copy already in the Hugging Face cache is reused). If the GPU runs out of memory at the start, Dofit backs off and remembers the placement that worked, so the next start does not fail first (`--forget` tries the original plan again). Use `--ctx 32768` for a longer context, `--dry-run` to only print the command, and put extra llama-server flags after `--`. Only this computer can use the server, and web pages open in your browser cannot (`--cors-origins localhost`); `--host 0.0.0.0` opens it to your network, then also add `-- --api-key SECRET`. |
 | `dofit run MODEL --helper SMALL` | Adds a small model of the same family and version that guesses the next words; the big one checks them. Measured: 6x faster on code and 2.4x on prose for a model streaming from disk, about 2x and 1.2x for a 32B model partly on the GPU, about 4x and 1.3x for one fully on it; for a mixture-of-experts model 1.6x on code, but prose about 18% slower. Example: `dofit run hf:bartowski/Qwen2.5-Coder-32B-Instruct-GGUF:Q4_K_M --helper hf:bartowski/Qwen2.5-Coder-0.5B-Instruct-GGUF:Q8_0`. |
 | `dofit code "TASK"` | The AI writes code in **Python, JavaScript, C or C++** (the language the task names, or `--lang`; JavaScript needs Node.js, C/C++ need gcc/g++) and its tests, Dofit runs the tests and sends the failures back, up to 3 tries, then prints the code with PASSED or NOT PASSED. The AI first writes 3 answers that check each other's code, which on hard contest problems cut wrong PASSED results from 7 to 2 at about twice the time, and on 35 everyday tasks got all 35 right against 32 ([results](results/test-and-fix-ideas-2026-12-21.md)); `--answers 1` (or untick **3 answers** in the window) is faster. Uses the model `dofit run` started (or `--server` for another OpenAI-compatible server: LM Studio, Ollama, or an online service that speaks the OpenAI API, with `--key`; for Claude or Gemini use the window, which talks to them directly); `--tests my_tests.py` uses your own tests instead of the AI's. Also the **Test & fix** button in the window. On Linux with bubblewrap (`bwrap`) the code runs in a closed sandbox (no network, no access to your files, 30 s, 2 GB); elsewhere there is no sandbox, so Dofit asks before every run. Why: in a coding contest on an 8 GB laptop the best local model still got 5 of 35 everyday tasks wrong ([results](results/coding-contest-2026-12-20.md)). |
+| `dofit agent` | A local assistant for your mail, the web, your files and knowledge packs, on this computer and your phone; sending and writing wait for your approval (see [agent](#a-local-assistant-for-mail-the-web-and-files-agent)). |
 | `dofit kb add PACK SOURCE` | Builds a knowledge pack from websites, folders or files, then `dofit kb ask`, `serve`, `search`, `export` and `import` use it (see [knowledge packs](#answer-from-your-own-documents-knowledge-packs)). |
 | `dofit plan MODEL` | Prints the plan (memory, speed, maximum context) and the llama-server command. MODEL can be a GGUF file, an Ollama name, or a Hugging Face model as `hf:<repo>:<quant>` (e.g. `hf:Qwen/Qwen3-4B-GGUF:Q4_K_M`): only its header is read, nothing is downloaded. |
 | `dofit ollama [MODEL]` | Plans each installed Ollama model. `dofit ollama --apply MODEL` gives Ollama a tuned copy (`MODEL-dofit`, sharing the same file, no extra disk space): a larger context (Ollama's default 4096 tokens refuses a few-page document) and bigger prompt batches for MoE models that do not fit on the GPU. Measured with Qwen3.6-35B-A3B on an 8 GB GPU: long prompts read 2.3x faster, context 32k instead of 4k. `--undo MODEL` deletes the copy. |

@@ -13,6 +13,7 @@ Usage:
   dofit lmstudio          # use dofit's plan in LM Studio
   dofit setup             # all of the above at once, after one yes
   dofit kb add <pack> <site|folder>   # answer from your own documents (`dofit kb --help`)
+  dofit agent             # an assistant for your mail, the web and your files, on PC and phone
   dofit gui               # a window: local models, or Claude, ChatGPT, Gemini, ... with a key
 """
 import argparse
@@ -219,7 +220,7 @@ def show_plan(path, hw, ctx, kv, label=None, p=None):
 
 SUBTOOLS = {"probe": "probe", "recommend": "recommend", "run": "run", "bench": "bench", "jan": "jan", "ollama": "ollama",
             "lmstudio": "lmstudio", "setup": "setup", "gui": "gui", "code": "codecheck", "share": "share",
-            "kb": "kb"}
+            "kb": "kb", "agent": "agent"}
 HELP = {"plan": "show the best way to run one model on this (or another) machine",
         "ollama": "plan Ollama's models; --apply MODEL gives Ollama a tuned copy",
         "hw": "show detected hardware",
@@ -233,6 +234,7 @@ HELP = {"plan": "show the best way to run one model on this (or another) machine
         "setup": "tune every model in Jan, Ollama and LM Studio at once",
         "gui": "open the Dofit window: run a local model or chat with a cloud AI",
         "kb": "knowledge packs: answer from your own documents and websites, with sources",
+        "agent": "a local assistant: mail, the web, files and knowledge packs, on this PC and your phone",
         "code": "the AI writes code (Python, JavaScript, C, C++) and tests, Dofit runs them and has the AI fix failures"}
 
 
