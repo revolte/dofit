@@ -377,6 +377,14 @@ class WebTests(Base):
         ok = lambda host, port, proto=0: [(2, 1, 6, "", ("93.184.215.14", port))]
         agenttools.check_url("https://example.com/", resolve=ok)
 
+    def test_nat64_addresses_judged_by_their_ipv4(self):
+        # DNS64 networks give public sites 64:ff9b::/96 addresses; Python calls them reserved
+        six = lambda ip: (lambda host, port, proto=0: [(10, 1, 6, "", (ip, port, 0, 0))])
+        agenttools.check_url("https://html.duckduckgo.com/", resolve=six("64:ff9b::348e:7cd7"))
+        for inside in ("64:ff9b::c0a8:101", "64:ff9b::7f00:1", "64:ff9b::a00:1"):  # 192.168/127/10
+            with self.assertRaises(agenttools.ToolError):
+                agenttools.check_url("http://router.example/", resolve=six(inside))
+
     def test_redirect_into_home_network_refused(self):
         # the test site is allowed, but not where it redirects to
         calls = []

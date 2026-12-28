@@ -53,10 +53,17 @@ def S(desc, kind="string", **more):
 
 
 # ---------------------------------------------------------------------- web --
+NAT64 = ipaddress.ip_network("64:ff9b::/96")      # the well-known NAT64 prefix (RFC 6052)
+
+
 def _blocked_ip(ip):
     a = ipaddress.ip_address(ip)
     if getattr(a, "ipv4_mapped", None):
         a = a.ipv4_mapped
+    elif a in NAT64:
+        # DNS64 networks (IPv6-only Wi-Fi, phone carriers) give every IPv4 site an address
+        # here, which Python counts as reserved: judge the IPv4 address inside instead
+        a = ipaddress.IPv4Address(int(a) & 0xFFFFFFFF)
     return (a.is_private or a.is_loopback or a.is_link_local or a.is_multicast
             or a.is_reserved or a.is_unspecified)
 
