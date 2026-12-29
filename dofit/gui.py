@@ -1448,7 +1448,8 @@ class App:
                     if first:
                         self.ui(self.chat_write, f"(opening the knowledge pack {pack} ...)\n", "think")
                     s = self.knowledge(pack)
-                    hits = s.passages(text)
+                    asked = [m.get("content", "") for m in messages if m.get("role") == "user"]
+                    hits = s.passages(kb.search_question(asked or [text]))
                     if s.problem:
                         self.ui(self.chat_write, f"({s.problem})\n", "think")
                         s.problem = None

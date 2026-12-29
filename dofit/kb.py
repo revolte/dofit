@@ -51,7 +51,9 @@ FORMAT = 1
 DEFAULT_EMBED = "hf:Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
 MIN_COS = 0.45          # a meaning match weaker than this alone does not count as relevant
 EMBED_CHARS = 3000      # what of a passage the embedding model reads
-SEARCH_N = 6
+SEARCH_N = 10           # passages given to the model; they are short (about 600 characters)
+FULL = 12000            # characters: past this, and past 6 passages, the default stops adding
+RANK_K = 10             # how fast a place in a ranking loses value (small: the first ones count most)
 STOP = set("""a an and are as at be but by can could do does for from has have how i in is it its
 me my of on or our should so than that the their them then there these they this to was we were
 what when where which who why will with would you your
@@ -137,6 +139,46 @@ class Pack:
         self.db.executescript(SCHEMA)
         self.lock = threading.Lock()
         self._vecs = None
+        self._own = None
+        if not self.meta.get("file_names_searched"):
+            self._search_file_names()
+
+    def _search_file_names(self):
+        """Packs made before 0.1.39 did not search a file's name: a quote whose title is only
+        "Devis" was not found by the "ICP-OES rental" of its name. Its words are added once."""
+        with self.lock:
+            docs = self.db.execute("SELECT id, source, title FROM docs").fetchall()
+            for doc_id, source, title in docs:
+                name = file_name_words(source)
+                if not name:
+                    continue
+                for c, heading, text in self.db.execute(
+                        "SELECT id, heading, text FROM chunks WHERE doc=?", (doc_id,)).fetchall():
+                    words = terms(" ".join(filter(None, [title, name, heading, text])))
+                    tf = {}
+                    for w in words:
+                        tf[w] = tf.get(w, 0) + 1
+                    self.db.execute("DELETE FROM postings WHERE chunk=?", (c,))
+                    self.db.executemany("INSERT INTO postings(term, chunk, tf) VALUES(?,?,?)",
+                                        [(w, c, n) for w, n in tf.items()])
+                    self.db.execute("UPDATE chunks SET len=? WHERE id=?", (len(words), c))
+            self.db.commit()
+        self.meta["file_names_searched"] = True
+        try:
+            self.save_meta()
+        except OSError:
+            pass
+
+    def own_chunks(self):
+        """Passages of the user's own files, not of web pages."""
+        with self.lock:
+            key = self.db.execute("SELECT COUNT(*), MAX(id) FROM chunks").fetchone()
+            if self._own is None or self._own[0] != key:
+                ids = {r[0] for r in self.db.execute(
+                    "SELECT c.id FROM chunks c JOIN docs d ON d.id=c.doc "
+                    "WHERE d.source NOT LIKE 'http://%' AND d.source NOT LIKE 'https://%'")}
+                self._own = (key, ids)
+            return self._own[1]
 
     @property
     def name(self):
@@ -176,8 +218,9 @@ class Pack:
                 (origin, source, self.rel(path), doc.title, doc.kind, sha, _now()))
             doc_id = cur.lastrowid
             parts = kbtext.passages(doc)
+            name = file_name_words(source)
             for p in parts:
-                words = terms(" ".join(filter(None, [doc.title, p.heading, p.text])))
+                words = terms(" ".join(filter(None, [doc.title, name, p.heading, p.text])))
                 c = self.db.execute("INSERT INTO chunks(doc, page, heading, text, len) VALUES(?,?,?,?,?)",
                                     (doc_id, p.page, p.heading, p.text, len(words)))
                 tf = {}
@@ -269,8 +312,13 @@ class Pack:
                 "passages": q("SELECT COUNT(*) FROM chunks").fetchone()[0],
                 "with_vectors": q("SELECT COUNT(*) FROM chunks WHERE vec IS NOT NULL").fetchone()[0]}
 
+    def chunk_count(self):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+
     def keyword_scores(self, query):
-        """BM25 over the word index; a code from the question counts double."""
+        """BM25 over the word index; a code from the question counts double, and a plain word
+        also finds its other endings and its cousin in another language (see `family`)."""
         weights = query_terms(query)
         if not weights:
             return {}, set()
@@ -281,8 +329,15 @@ class Pack:
             k1, b = 1.2, 0.75
             scores, code_hits = {}, set()
             for t, w in weights.items():
-                rows = self.db.execute("SELECT p.chunk, p.tf, c.len FROM postings p JOIN chunks c "
-                                       "ON c.id=p.chunk WHERE p.term=?", (t,)).fetchall()
+                start = family(t)
+                if start:
+                    rows = self.db.execute(
+                        "SELECT p.chunk, SUM(p.tf), c.len FROM postings p JOIN chunks c ON c.id=p.chunk "
+                        "WHERE p.term>=? AND p.term<? AND length(p.term)<=? AND p.term NOT GLOB '*[^a-z]*' "
+                        "GROUP BY p.chunk", (start, start + "\uffff", len(t) + 4)).fetchall()
+                else:
+                    rows = self.db.execute("SELECT p.chunk, p.tf, c.len FROM postings p JOIN chunks c "
+                                           "ON c.id=p.chunk WHERE p.term=?", (t,)).fetchall()
                 if not rows:
                     continue
                 idf = math.log(1 + (n - len(rows) + 0.5) / (len(rows) + 0.5))
@@ -293,26 +348,43 @@ class Pack:
                         code_hits.add(chunk)
         return scores, code_hits
 
-    def vector_scores(self, qvec, top=50):
+    def vector_scores(self, qvec, top=50, only=None):
+        """The `top` passages closest in meaning, each with its own best `top` of `only` (a set
+        of passage ids) when given: ({id: cos}, {id: cos})."""
         ids, vecs, mat = self._vectors()
         if not ids:
-            return {}
+            return {}, {}
         if mat is not None and len(qvec) == mat.shape[1]:
             import numpy as np
             sims = mat @ np.asarray(qvec, dtype="float32")
-            order = sims.argsort()[::-1][:top]
-            return {ids[i]: float(sims[i]) for i in order}
+            order = sims.argsort()[::-1]
+            best = {ids[i]: float(sims[i]) for i in order[:top]}
+            mine = {}
+            if only:
+                for i in order:
+                    if ids[i] in only:
+                        mine[ids[i]] = float(sims[i])
+                        if len(mine) >= top:
+                            break
+            return best, mine
         import operator
         sims = [(sum(map(operator.mul, v, qvec)), i) for i, v in zip(ids, vecs) if len(v) == len(qvec)]
         sims.sort(reverse=True)
-        return {i: s for s, i in sims[:top]}
+        mine = [(s, i) for s, i in sims if i in only][:top] if only else []
+        return {i: s for s, i in sims[:top]}, {i: s for s, i in mine}
 
     def search(self, query, n=SEARCH_N, embedder=None, relevant_only=False):
+        price = asks_price(query)
+        # "price" finds "prix" and "P.U HT" in a French quote, and the reverse
         kw, code_hits = self.keyword_scores(query)
-        cos = {}
+        own = self.own_chunks()
+        cos, own_cos = {}, {}
         if embedder is not None and self.has_vectors():
             prefix = (self.meta.get("embed") or {}).get("query_prefix", "")
-            cos = self.vector_scores(embedder.embed([prefix + query])[0])
+            cos, own_cos = self.vector_scores(embedder.embed([prefix + query])[0], only=own)
+        # Thousands of web pages outranked the user's own quotes and files (2026-12-29): their
+        # own passages are ranked among themselves too, so the best of them always count.
+        own_kw = {c: s for c, s in kw.items() if c in own} if own and len(own) < self.chunk_count() else {}
         # One site often serves a page under several addresses (?direction=rtl, /shop/...):
         # hundreds of copies of one passage filled all 50 places of a ranking, and the
         # brochure that answered was never seen (2026-12-29). Each text counts once.
@@ -341,19 +413,98 @@ class Pack:
                     break
             return out
 
-        fused = {}
+        fused, priced = {}, set()
         with self.lock:
-            for ranking in (kw, cos):
+            if not own_kw:
+                own_cos = {}
+            for ranking, own_ranking in ((kw, own_kw), (cos, own_cos)):
+                score = {}
                 for rank, c in enumerate(distinct(ranking)):
-                    fused[c] = fused.get(c, 0.0) + 1.0 / (60 + rank)
+                    score[c] = 1.0 / (RANK_K + rank)
+                # an own passage counts at its place among the user's files, just below the
+                # same place among all: it gets in, it does not push out a better web page
+                for rank, c in enumerate(distinct(own_ranking)):
+                    score[c] = max(score.get(c, 0.0), 1.0 / (RANK_K + 2 + rank))
+                for c, v in score.items():
+                    fused[c] = fused.get(c, 0.0) + v
             for c in distinct({c: 1 for c in code_hits}, k=len(code_hits)):
-                fused[c] = fused.get(c, 0.0) + 1.0 / 30   # the part number asked about first
+                fused[c] = fused.get(c, 0.0) + 1.0 / 12   # the part number asked about first
+            if price:
+                # a question about prices is answered by a passage that shows an amount
+                pool = set(fused) | set(cos) | set(own_cos)
+                for ranking in (kw, own_kw):
+                    pool.update(sorted(ranking, key=ranking.get, reverse=True)[:300])
+                priced = {c for c in pool if row(c) and MONEY.search(row(c)[5])}
+                for ranking in (kw, cos, own_cos):
+                    some = {c: ranking[c] for c in priced if c in ranking}
+                    for rank, c in enumerate(distinct(some, k=20)):
+                        fused[c] = fused.get(c, 0.0) + 1.0 / (7 + rank)
+        def meaning(c):
+            return max(cos.get(c, 0.0), own_cos.get(c, 0.0)) or None
+
+        def relevant(c):
+            return c in kw or (meaning(c) or 0) >= MIN_COS
+
         if relevant_only:
-            fused = {c: s for c, s in fused.items() if c in kw or cos.get(c, 0) >= MIN_COS}
+            fused = {c: s for c, s in fused.items() if relevant(c)}
+        order = sorted(fused, key=fused.get, reverse=True)
+        if price:
+            # brochures that name the product ten times outranked the one quote with its price:
+            # passages with an amount come first, two places are kept for the best others
+            first = [c for c in order if c in priced and relevant(c)][:max(1, n - 2)]
+            order = first + [c for c in order if c not in first]
         hits = []
-        for c in sorted(fused, key=fused.get, reverse=True)[:n]:
-            hits.append(Hit(c, *rows[c], score=fused[c], kw=kw.get(c, 0.0), cos=cos.get(c)))
+        size = 0
+        for c in order[:n]:
+            size += len(rows[c][5])
+            if n == SEARCH_N and len(hits) >= 6 and size > FULL:
+                break           # long passages: ten of them would not fit a small context
+            hits.append(Hit(c, *rows[c], score=fused[c], kw=kw.get(c, 0.0), cos=meaning(c)))
         return hits
+
+
+_PRICE_ASK = re.compile(r"\b(?:price[sd]?|pricing|costs?|quot(?:e|es|ation|ations)|prix|tarifs?|"
+                        r"couts?|devis|montants?|combien|how much|precios?|preis(?:e)?|loyers?|"
+                        r"rent(?:al)?|budget)\b")
+MONEY = re.compile(r"\d[\d\u00a0\u202f .,']*\d[ \u00a0]?(?:MAD|DH|DHS|EUR|USD|GBP|CHF|€|\$|£)(?!\w)"
+                   r"|(?:MAD|EUR|USD|€|\$|£)[ \u00a0]?\d[\d.,]*\d"
+                   r"|\bP\.\s?U\.?\b|\bprix unitaire\b|\bunit price\b|\btotal\s+(?:HT|TTC)\b",
+                   re.IGNORECASE)
+FOLLOW_UP = set("""it its this that these those them they other others same also above
+ce cet cette ces celui celle ceux autre autres meme aussi ca""".split())
+
+
+def asks_price(question):
+    return bool(_PRICE_ASK.search(kbtext.fold(question)))
+
+
+def search_question(questions):
+    """What to search for the last of a chat's questions: one that is short or points back
+    ("and its price?", "are the prices in another document?") is searched with the one before."""
+    questions = [q for q in questions if q and q.strip()]
+    if not questions:
+        return ""
+    q = questions[-1]
+    words = [kbtext.fold(w) for w in re.findall(r"\w+", q)]
+    if len(questions) > 1 and (len(words) < 4 or FOLLOW_UP & set(words)):
+        q = questions[-2] + "\n" + q
+    return q
+
+
+def file_name_words(source):
+    """The words of a file's name ("Devis OCP Safi - Location ICP-OES 3 ans"); none for a web page."""
+    if not source or re.match(r"https?://", source):
+        return ""
+    return os.path.splitext(os.path.basename(source))[0].replace("_", " ")
+
+
+def family(word):
+    """How the words close to a plain word start, or None for a short word or a code:
+    "spectrometre" also finds "spectrometer" and "spectrometres". A French question shared
+    hardly a word with the English data sheet that answered it (2026-12-29)."""
+    if len(word) < 5 or not re.fullmatch(r"[a-z]+", word):
+        return None
+    return word[:-4] if len(word) >= 9 else word[:max(5, len(word) - 3)]
 
 
 def query_terms(text):
@@ -681,13 +832,17 @@ SYSTEM = ("You answer questions using passages from the user's own documents (su
           "Copy part numbers, model codes, figures and units exactly as written. "
           "If the passages do not answer the question, say that the documents don't cover it; "
           "add what you know in general only if useful, and say clearly that it is not from "
-          "the documents. Answer in the language of the question.")
+          "the documents. Answer in the language of the question. Passages marked "
+          "\"own file\" are the user's own records (their quotes, invoices, orders, offers): "
+          "their prices and terms are the user's own, so give them, with the document and date, "
+          "rather than sending the user to a supplier or distributor.")
 
 
 def context_text(hits):
     blocks = []
     for i, h in enumerate(hits, 1):
-        head = f"[{i}] {h.label()} ({h.where()})" + (f" - {h.heading}" if h.heading else "")
+        own = "" if re.match(r"https?://", h.source or "") else "own file: "
+        head = f"[{i}] {h.label()} ({own}{h.where()})" + (f" - {h.heading}" if h.heading else "")
         blocks.append(f"{head}\n{h.text}")
     return SYSTEM + "\n\nPassages:\n\n" + "\n\n".join(blocks)
 
@@ -787,9 +942,7 @@ def augment(body, pack, embedder, n=SEARCH_N):
     users = [message_text(m.get("content")) for m in msgs if m.get("role") == "user"]
     if not users or not users[-1].strip():
         return body, []
-    q = users[-1]
-    if len(q.split()) < 4 and len(users) > 1:      # "and its price?" needs the question before
-        q = users[-2] + "\n" + q
+    q = search_question(users)
     hits = pack.search(q, n=n, embedder=embedder, relevant_only=True)
     if not hits:
         return body, []

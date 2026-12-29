@@ -147,6 +147,36 @@ class TestText(unittest.TestCase):
         self.assertTrue(all("Call us" not in d.text and "details" in d.text for d in docs))
 
 
+class TestQuestions(unittest.TestCase):
+    def test_price_questions(self):
+        for q in ("for CFA do you have any prices", "Quel est le prix ?", "how much is it",
+                  "Combien coûte le San++", "ICP-OES rental", "le devis OCP"):
+            self.assertTrue(kb.asks_price(q), q)
+        for q in ("Quantima specifications", "wavelength range of the Integra"):
+            self.assertFalse(kb.asks_price(q), q)
+
+    def test_amounts(self):
+        for t in ("673 312,00 MAD", "Total HT : 95.677,35 DHS", "71,40 EUR", "€ 1.250", "$12,500",
+                  "| P.U HT (MAD) |", "Prix unitaire"):
+            self.assertTrue(kb.MONEY.search(t), t)
+        for t in ("Zn 213 nm | (9.4 V) € 4+", "Height 44\n10\n$\ns", "40.68 MHz", "1500 W"):
+            self.assertFalse(kb.MONEY.search(t), t)
+
+    def test_a_follow_up_is_searched_with_the_question_before(self):
+        first = "What is the price of the ICP-OES?"
+        self.assertEqual(kb.search_question([first, "are the prices listed in other document"]),
+                         first + "\nare the prices listed in other document")
+        self.assertEqual(kb.search_question([first, "and the San++?"]), first + "\nand the San++?")
+        self.assertEqual(kb.search_question([first, "for CFA do you have any prices"]),
+                         "for CFA do you have any prices")
+        self.assertEqual(kb.search_question(["only one"]), "only one")
+        self.assertEqual(kb.search_question([]), "")
+
+    def test_file_name_words(self):
+        self.assertEqual(kb.file_name_words("/d/Devis_OCP Safi.docx"), "Devis OCP Safi")
+        self.assertEqual(kb.file_name_words("https://x.example/a.pdf"), "")
+
+
 class TestCrawl(unittest.TestCase):
     def test_addresses(self):
         self.assertEqual(kbcrawl.start_url("instrumar.co"), "https://instrumar.co/")
@@ -268,6 +298,65 @@ class TestPack(Tmp):
         texts = [h.text for h in pack.search("Quantima", n=3)]
         self.assertEqual(len(texts), 2, texts)
         self.assertTrue(any("40.68" in t for t in texts))
+
+    def _pack_with(self, docs):
+        pack = kb.Pack(os.path.join(self.tmp, "own"), create=True)
+        self.addCleanup(pack.close)
+        for i, (source, title, text) in enumerate(docs):
+            pack.index_doc("o", source, source, kbtext.Doc(title, [(0, text)], "txt"), str(i))
+        pack.db.commit()
+        return pack
+
+    def test_a_price_question_finds_the_quote_not_the_brochures(self):
+        web = [(f"https://maker.example/icp{i}", "ICP-OES",
+                "ICP-OES spectrometer. The ICP-OES torch, ICP-OES optics, ICP-OES software.")
+               for i in range(40)]
+        quote = ("/home/me/Devis OCP - Location ICP-OES 3 ans.docx", "Devis",
+                 "| N° | Désignation | Qté | P.U HT (MAD) |\n| 1 | Spectromètre EXPEC 6500 | 1 | 673 312,00 |")
+        pack = self._pack_with(web + [quote])
+        hits = pack.search("price of the ICP-OES", n=3, relevant_only=True)
+        self.assertEqual(hits[0].source, quote[0], [h.source for h in hits])
+        # a question that is not about prices keeps its order
+        self.assertTrue(pack.search("ICP-OES torch", n=1)[0].source.startswith("https://"))
+
+    def test_the_own_files_are_ranked_among_themselves_too(self):
+        web = [(f"https://shop.example/p{i}", "Skalar", f"Skalar SAN++ analyzer SAN++ SAN++ news {i}")
+               for i in range(80)]
+        mine = ("/home/me/Offres/maintenance SAN++.pdf", "Offre", "Maintenance of the SAN++ analyzer.")
+        pack = self._pack_with(web + [mine])
+        self.assertIn(mine[0], [h.source for h in pack.search("SAN++", n=6)])
+
+    def test_a_word_finds_its_cousin_in_another_language(self):
+        pack = self._pack_with([("https://a.example/1", "Data sheet", "Spectrometer with a simultaneous detector."),
+                                ("https://a.example/2", "Data sheet", "Drying oven with a steel chamber.")])
+        hits = pack.search("Quel spectromètre a un détecteur simultané ?", relevant_only=True)
+        self.assertEqual([h.source for h in hits], ["https://a.example/1"])
+        self.assertIsNone(kb.family("fcu20"))       # a code is never widened
+        self.assertIsNone(kb.family("four"))
+
+    def test_long_passages_do_not_fill_a_small_context(self):
+        long = [(f"https://a.example/{i}", "Manual", f"pump {i} " + "maintenance of the pump " * 78) for i in range(12)]
+        short = [(f"https://b.example/{i}", "Manual", f"The valve number {i} is closed.") for i in range(12)]
+        pack = self._pack_with(long + short)
+        hits = pack.search("pump maintenance")
+        self.assertGreaterEqual(len(hits), 6)
+        self.assertLess(sum(len(h.text) for h in hits), kb.FULL + 2000)
+        self.assertEqual(len(pack.search("valve number")), kb.SEARCH_N)
+
+    def test_a_file_name_is_searched(self):
+        pack = self._pack_with([("/home/me/Devis OCP Safi - Location ICP-OES.docx", "Devis",
+                                 "Durée : 36 mois. Loyer mensuel.")])
+        self.assertEqual(len(pack.search("Safi", n=3)), 1)
+        # a pack made before file names were searched learns them when opened
+        pack.db.execute("DELETE FROM postings WHERE term='safi'")
+        pack.db.commit()
+        pack.meta.pop("file_names_searched")
+        pack.save_meta()
+        pack.close()
+        again = kb.Pack(os.path.join(self.tmp, "own"))
+        self.addCleanup(again.close)
+        self.assertEqual(len(again.search("Safi", n=3)), 1)
+        self.assertTrue(again.meta["file_names_searched"])
 
     def test_ask_answers_with_its_sources(self):
         url, _ = self.site()

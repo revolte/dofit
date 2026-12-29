@@ -202,7 +202,10 @@ dofit kb serve suppliers                      # then chat at http://localhost:80
   ([Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF), about 640 MB,
   downloaded once and run by llama-server, on the GPU when 2.5 GB are free) finds passages
   that say the same thing in other words or another language. A passage holding a code from
-  the question comes first. Without llama-server, word search alone works; `--embed none`
+  the question comes first, and a word also finds its other endings and its cousin in another
+  language (`spectromètre`, `spectrometer`). The model gets up to 10 passages (`-n` to change
+  it). A question about a price looks first for passages that show an amount, your own quotes
+  included. Without llama-server, word search alone works; `--embed none`
   chooses it, `--embed hf:<repo>:<quant>` another embedding model.
 - **Chatting:** `dofit kb serve` puts the pack between you and the model `dofit run` started:
   open http://localhost:8081 for llama-server's chat page, or point any OpenAI-compatible app at
