@@ -16,6 +16,7 @@ temporary folder), time and memory limits. Elsewhere there is no sandbox, only a
 folder and a time limit, so Dofit asks before every run (`--yes` skips the question).
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 TIMEOUT = 30            # seconds for one test run
 MEMORY_MB = 2000        # address space limit where the system supports it
@@ -443,6 +445,28 @@ def _files_and_argv(solution, tests, lang):
     return files, [_python(), "-I", "driver.py", tool, ext, "-std=c17" if lang == "c" else "-std=c++20"]
 
 
+@contextlib.contextmanager
+def _work_dir():
+    """A temporary folder, removed afterwards. On Windows a program that just ended (a test
+    that crashed on purpose) can hold its files for a moment, and removing them at once failed
+    a run (GitHub Actions, 2026-12-29): try again for a few seconds, then leave it to the
+    system's temporary-file cleanup rather than fail the check."""
+    work = tempfile.mkdtemp(prefix="dofit-code-")
+    try:
+        yield work
+    finally:
+        for _ in range(20):
+            try:
+                shutil.rmtree(work)
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                time.sleep(0.25)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 def run_tests(solution, tests, ask=None, timeout=TIMEOUT, lang="python"):
     """Run tests against solution. Returns dict(passed, failed: [names], output, sandbox).
     Without a sandbox, ask() must return True first, else Refused is raised."""
@@ -452,7 +476,7 @@ def run_tests(solution, tests, ask=None, timeout=TIMEOUT, lang="python"):
     if kind is None and not (ask and ask()):
         raise Refused("not run: no sandbox on this system and running was not allowed")
     files, argv = _files_and_argv(solution, tests, lang)
-    with tempfile.TemporaryDirectory(prefix="dofit-code-") as work:
+    with _work_dir() as work:
         for name, text in files.items():
             with open(os.path.join(work, name), "w", encoding="utf-8") as f:
                 f.write(text)

@@ -1,4 +1,5 @@
 import os
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -34,6 +35,34 @@ def fake_chat(replies):
     chat.seen = seen
     return chat
 
+
+
+class WorkDir(unittest.TestCase):
+    def test_a_folder_held_for_a_moment_is_removed_without_failing(self):
+        """Windows: a program that just crashed can hold its folder briefly (CI, 2026-12-29)."""
+        real, calls = cc.shutil.rmtree, []
+
+        def held(path, ignore_errors=False):
+            calls.append(path)
+            if len(calls) < 3 and not ignore_errors:
+                raise PermissionError(32, "being used by another process")
+            real(path, ignore_errors=ignore_errors)
+        with mock.patch.object(cc.shutil, "rmtree", held), \
+                mock.patch.object(cc.time, "sleep", lambda s: None):
+            with cc._work_dir() as work:
+                open(os.path.join(work, "t.exe"), "w").close()
+        self.assertEqual(len(calls), 3)
+        self.assertFalse(os.path.exists(work))
+
+    def test_a_folder_that_stays_held_does_not_fail_the_run(self):
+        def held(path, ignore_errors=False):
+            if not ignore_errors:
+                raise PermissionError(5, "Access is denied")
+        with mock.patch.object(cc.shutil, "rmtree", held), \
+                mock.patch.object(cc.time, "sleep", lambda s: None):
+            with cc._work_dir() as work:
+                pass
+        shutil.rmtree(work, ignore_errors=True)
 
 class Split(unittest.TestCase):
     def test_two_blocks(self):
