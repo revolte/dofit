@@ -540,17 +540,19 @@ class App:
 
         r = ttk.Frame(f)
         r.pack(fill="x", pady=(6, 0))
-        ttk.Label(r, text="Instructions for the AI (optional):").pack(side="left")
-        self.system_var = tk.StringVar(value=self.cfg.get("last", {}).get("system", ""))
-        ttk.Entry(r, textvariable=self.system_var).pack(side="left", fill="x", expand=True,
-                                                        padx=(4, 0))
-        # a knowledge pack (`dofit kb add`): the local model answers from your own documents
-        ttk.Label(r, text="Knowledge:").pack(side="left", padx=(10, 0))
+        # a knowledge pack (`dofit kb add`): the local model answers from your own documents.
+        # Packed first, from the right, so a narrow window shortens the instructions box
+        # rather than cutting the knowledge list off (a user could not find it, 2026-12-29)
         self.kb_var = tk.StringVar(value=self.cfg.get("last", {}).get("knowledge") or NO_PACK)
         self.kb_box = ttk.Combobox(r, textvariable=self.kb_var, state="readonly", width=16,
                                    postcommand=self._list_packs)
-        self.kb_box.pack(side="left", padx=(4, 0))
+        self.kb_box.pack(side="right", padx=(4, 0))
+        ttk.Label(r, text="Knowledge:").pack(side="right", padx=(10, 0))
         self._list_packs()
+        ttk.Label(r, text="Instructions for the AI (optional):").pack(side="left")
+        self.system_var = tk.StringVar(value=self.cfg.get("last", {}).get("system", ""))
+        ttk.Entry(r, textvariable=self.system_var, width=10).pack(side="left", fill="x",
+                                                                  expand=True, padx=(4, 0))
 
         # The message box is packed before the chat text, from the bottom up, so it always
         # shows; the chat text gets what is left (it pushed the box off small windows).
