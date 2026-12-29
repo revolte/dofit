@@ -253,6 +253,22 @@ class TestPack(Tmp):
         code, out = self.run_kb("update", os.path.join(self.tmp, "mypack"), "--embed", "none")
         self.assertIn("1 removed", out)
 
+    def test_the_same_passage_from_page_copies_is_shown_once(self):
+        folder = os.path.join(self.tmp, "copies")
+        os.makedirs(folder)
+        for i in range(4):          # a site serving one page under several addresses
+            with open(os.path.join(folder, f"copy{i}.txt"), "w") as f:
+                f.write("Quantima ICP-OES accessories for every analysis.\n")
+        with open(os.path.join(folder, "brochure.txt"), "w") as f:
+            f.write("Quantima specifications: RF generator 40.68 MHz.\n")
+        code, out = self.run_kb("add", os.path.join(self.tmp, "cp"), folder, "--embed", "none")
+        self.assertEqual(code, 0, out)
+        pack = kb.Pack(os.path.join(self.tmp, "cp"))
+        self.addCleanup(pack.close)
+        texts = [h.text for h in pack.search("Quantima", n=3)]
+        self.assertEqual(len(texts), 2, texts)
+        self.assertTrue(any("40.68" in t for t in texts))
+
     def test_ask_answers_with_its_sources(self):
         url, _ = self.site()
         self.run_kb("add", "labco", url, "--delay", "0", "--embed", "none")

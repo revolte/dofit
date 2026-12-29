@@ -313,23 +313,46 @@ class Pack:
         if embedder is not None and self.has_vectors():
             prefix = (self.meta.get("embed") or {}).get("query_prefix", "")
             cos = self.vector_scores(embedder.embed([prefix + query])[0])
-        fused = {}
-        for ranking in (kw, cos):
-            for rank, c in enumerate(sorted(ranking, key=ranking.get, reverse=True)[:50]):
-                fused[c] = fused.get(c, 0.0) + 1.0 / (60 + rank)
-        for c in code_hits:                  # the exact part number asked about comes first
-            fused[c] = fused.get(c, 0.0) + 1.0 / 30
-        if relevant_only:
-            fused = {c: s for c, s in fused.items() if c in kw or cos.get(c, 0) >= MIN_COS}
-        best = sorted(fused, key=fused.get, reverse=True)[:n]
-        hits = []
-        with self.lock:
-            for c in best:
-                row = self.db.execute(
+        # One site often serves a page under several addresses (?direction=rtl, /shop/...):
+        # hundreds of copies of one passage filled all 50 places of a ranking, and the
+        # brochure that answered was never seen (2026-12-29). Each text counts once.
+        rows, seen_text = {}, {}
+
+        def row(c):
+            if c not in rows:
+                rows[c] = self.db.execute(
                     "SELECT c.doc, d.source, d.title, c.page, c.heading, c.text FROM chunks c "
                     "JOIN docs d ON d.id=c.doc WHERE c.id=?", (c,)).fetchone()
-                if row:
-                    hits.append(Hit(c, *row, score=fused[c], kw=kw.get(c, 0.0), cos=cos.get(c)))
+            return rows[c]
+
+        def distinct(ranking, k=50):
+            out, texts = [], set()
+            for c in sorted(ranking, key=ranking.get, reverse=True):
+                r = row(c)
+                if not r:
+                    continue
+                t = " ".join(r[5].split()).lower()
+                if t in texts:
+                    continue
+                texts.add(t)
+                seen_text.setdefault(t, c)       # copies all stand for the first one seen
+                out.append(seen_text[t])
+                if len(out) >= k:
+                    break
+            return out
+
+        fused = {}
+        with self.lock:
+            for ranking in (kw, cos):
+                for rank, c in enumerate(distinct(ranking)):
+                    fused[c] = fused.get(c, 0.0) + 1.0 / (60 + rank)
+            for c in distinct({c: 1 for c in code_hits}, k=len(code_hits)):
+                fused[c] = fused.get(c, 0.0) + 1.0 / 30   # the part number asked about first
+        if relevant_only:
+            fused = {c: s for c, s in fused.items() if c in kw or cos.get(c, 0) >= MIN_COS}
+        hits = []
+        for c in sorted(fused, key=fused.get, reverse=True)[:n]:
+            hits.append(Hit(c, *rows[c], score=fused[c], kw=kw.get(c, 0.0), cos=cos.get(c)))
         return hits
 
 
