@@ -157,6 +157,10 @@ class TestCrawl(unittest.TestCase):
         self.assertEqual(n("/p?utm_source=x&id=3#top", "https://a.ma/"), "https://a.ma/p?id=3")
         self.assertIsNone(n("/?add-to-cart=12", "https://a.ma/"))
         self.assertIsNone(n("mailto:x@a.ma", "https://a.ma/"))
+        # a link written with spaces is sent encoded; one already encoded is left alone
+        self.assertEqual(n("/f/LLG uniROLLER 6_UK.pdf", "https://a.ma/"),
+                         "https://a.ma/f/LLG%20uniROLLER%206_UK.pdf")
+        self.assertEqual(n("/f/a%20b.pdf", "https://a.ma/"), "https://a.ma/f/a%20b.pdf")
         root = os.path.join("r")
         self.assertEqual(kbcrawl.local_name("https://a.ma/docs/", "text/html", root),
                          os.path.join("r", "a.ma", "docs", "index.html"))

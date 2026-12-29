@@ -76,7 +76,9 @@ def normalize(url, base=None):
          if not k.lower().startswith(("utm_", "fbclid", "gclid", "mc_"))]
     if any(k.lower() in SKIP_QUERY for k, _ in q):
         return None
-    path = u.path or "/"
+    # links written with spaces or other raw characters (seen on llg-labware.com, 2026-12-28)
+    # must be sent %-encoded; what is already encoded stays as it is
+    path = urllib.parse.quote(u.path or "/", safe="/%:@!$&'()*+,;=~")
     return urllib.parse.urlunsplit((u.scheme, u.netloc.lower(), path, urllib.parse.urlencode(q), ""))
 
 
@@ -179,7 +181,7 @@ class Crawler:
                 return Fetched(url, old["path"], old.get("type", ""), False, os.path.getsize(old["path"]))
             self.skipped.append((url, f"HTTP {e.code}"))
             return None
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:
             self.skipped.append((url, str(getattr(e, "reason", e))))
             return None
         with r:
