@@ -30,7 +30,7 @@ from .gguf_reader import missing_parts, shard_paths
 
 try:
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, messagebox, simpledialog, ttk
 except ImportError:          # Debian/Ubuntu ship tkinter separately
     tk = None
 
@@ -117,12 +117,78 @@ def model_label(spec):
     return re.sub(r"-\d{5}-of-\d{5}$", "", name)      # a split model: its name, not the part's
 
 
-CHAT_HINT = ("To chat here: start a model on the left (Local AI), or choose a service under "
-             "Cloud AI. Then type your message in the box below and press Enter.")
+CHAT_HINT = ("To chat here: on the left, choose your knowledge if the AI should answer from "
+             "your own documents (optional), then start a model (Local AI) or choose a service "
+             "(Cloud AI). Then type your message in the box below and press Enter.")
 INPUT_PLACEHOLDER = "Type your message here and press Enter"
 NO_PACK = "None"                   # no knowledge pack chosen
 KB_LOCAL_ONLY = ("The knowledge pack is used with Local AI only, so your documents stay on "
                  "this computer. This answer does not use it.")
+KB_NONE_NOTE = ("Choose a knowledge module to have the AI answer from your own documents "
+                "(offers, manuals, catalogues, websites ...). New ... makes one.")
+PACK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$")
+
+# The model advised for answering from a knowledge pack, best first:
+# (least RAM + graphics memory, least RAM, Hugging Face repo, size, why)
+KB_MODELS = [
+    (24e9, 16e9, "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF", "Q4_K_M",
+     "strong in English and French, keeps to your documents, and quick: it uses 3B of its "
+     "30B parameters for each word"),
+    (6e9, 0, "unsloth/Qwen3-4B-Instruct-2507-GGUF", "Q4_K_M",
+     "small and quick, good with documents in English and French"),
+    (0, 0, "unsloth/Qwen3-1.7B-GGUF", "Q4_K_M",
+     "the smallest that still answers from documents; ask short, precise questions"),
+]
+
+
+def knowledge_model(ram, vram):
+    """(repo, quant, why) of the model advised with a knowledge pack on this much memory."""
+    for total, least_ram, repo, quant, why in KB_MODELS:
+        if ram + vram >= total and ram >= least_ram:
+            return repo, quant, why
+    return KB_MODELS[-1][2:]
+
+
+def kbtext_ext():
+    from .kbtext import DOC_EXT
+    return DOC_EXT
+
+
+def model_file_stem(repo, quant):
+    """'unsloth/Qwen3-4B-Instruct-2507-GGUF', 'Q4_K_M' -> 'qwen3-4b-instruct-2507-q4_k_m'."""
+    name = repo.split("/")[-1]
+    name = name[:-5] if name.lower().endswith("-gguf") else name
+    return f"{name}-{quant}".lower()
+
+
+def find_downloaded(repo, quant, models):
+    """The index in `models` [(label, path)] of that model's file, or None."""
+    stem = model_file_stem(repo, quant)
+    for i, (_, path) in enumerate(models):
+        base = os.path.basename(path).lower()
+        base = re.sub(r"-\d{5}-of-\d{5}", "", base[:-5] if base.endswith(".gguf") else base)
+        if base == stem:
+            return i
+    return None
+
+
+KB_HELP = """Knowledge modules let the local AI answer from your own documents: offers, \
+invoices, manuals, catalogues, supplier websites ...
+
+Make one: New ..., give it a name, add folders, files or websites, then Create. Dofit reads \
+PDF, Word (.docx), Excel (.xlsx), CSV and text files, and web pages with their PDF files.
+
+Add to one: choose it in the Knowledge list, then Add ... . Files already in it are \
+skipped; changed files are read again.
+
+Use it: choose it in the Knowledge list, start the advised model under Local AI, and ask \
+in the chat. Each answer names the documents it comes from. Ask precise questions: \
+"Quantima specifications" works better than "ICP spec".
+
+Everything stays on this computer, in {root}. Cloud AI never uses it.
+
+In a terminal: dofit kb add NAME FOLDER-OR-WEBSITE ..., dofit kb update NAME (read changed \
+files again), dofit kb list, dofit kb info NAME."""
 
 
 NO_HELPER = "none (or a small model of the same family)"
@@ -341,6 +407,10 @@ class App:
         # start with the chat a bit wider than the controls (Tk splits by requested size)
         self.root.after(150, lambda: pw.sashpos(0, int(pw.winfo_width() * 0.46)))
 
+        # 1. the knowledge (optional), 2. the AI: the knowledge decides which model is advised
+        kf = ttk.LabelFrame(left, text="1. Your knowledge (optional)", padding=6)
+        kf.pack(fill="x", pady=(0, 6))
+        ttk.Label(left, text="2. The AI that answers", style="Status.TLabel").pack(anchor="w")
         self.nb = ttk.Notebook(left)
         self.nb.pack(fill="both", expand=True)
         self.local_tab = ttk.Frame(self.nb, padding=8)
@@ -351,6 +421,7 @@ class App:
         self._build_local(self.local_tab)
         self._build_cloud(self.cloud_tab)
         self._build_chat(right)
+        self._build_knowledge(kf)
         last = self.cfg.get("last", {})
         if last.get("tab") == "cloud":
             self.nb.select(self.cloud_tab)
@@ -540,15 +611,6 @@ class App:
 
         r = ttk.Frame(f)
         r.pack(fill="x", pady=(6, 0))
-        # a knowledge pack (`dofit kb add`): the local model answers from your own documents.
-        # Packed first, from the right, so a narrow window shortens the instructions box
-        # rather than cutting the knowledge list off (a user could not find it, 2026-12-29)
-        self.kb_var = tk.StringVar(value=self.cfg.get("last", {}).get("knowledge") or NO_PACK)
-        self.kb_box = ttk.Combobox(r, textvariable=self.kb_var, state="readonly", width=16,
-                                   postcommand=self._list_packs)
-        self.kb_box.pack(side="right", padx=(4, 0))
-        ttk.Label(r, text="Knowledge:").pack(side="right", padx=(10, 0))
-        self._list_packs()
         ttk.Label(r, text="Instructions for the AI (optional):").pack(side="left")
         self.system_var = tk.StringVar(value=self.cfg.get("last", {}).get("system", ""))
         ttk.Entry(r, textvariable=self.system_var, width=10).pack(side="left", fill="x",
@@ -605,6 +667,240 @@ class App:
         self._placeholder_on()
         self.show_hint()
 
+    # ------------------------------------------------------------ knowledge --
+    def _build_knowledge(self, f):
+        """The knowledge pack, chosen before the model: on the main page, with the model advised
+        for it and the way to make one or add to it (a user asked for all three, 2026-12-29)."""
+        r = ttk.Frame(f)
+        r.pack(fill="x")
+        ttk.Label(r, text="Knowledge:").pack(side="left")
+        self.kb_var = tk.StringVar(value=self.cfg.get("last", {}).get("knowledge") or NO_PACK)
+        self.kb_box = ttk.Combobox(r, textvariable=self.kb_var, state="readonly", width=18,
+                                   postcommand=self._list_packs)
+        self.kb_box.pack(side="left", padx=(4, 6))
+        self.kb_box.bind("<<ComboboxSelected>>", lambda e: self.knowledge_changed(pick=True))
+        ttk.Button(r, text="Help", command=self.kb_help).pack(side="right")
+        self.kb_add_btn = ttk.Button(r, text="Add ...", command=self.kb_add)
+        self.kb_add_btn.pack(side="right", padx=(4, 4))
+        self.kb_new_btn = ttk.Button(r, text="New ...", command=self.kb_new)
+        self.kb_new_btn.pack(side="right")
+        self.kb_note = tk.StringVar()
+        autowrap(ttk.Label(f, textvariable=self.kb_note, style="Hint.TLabel",
+                           justify="left")).pack(fill="x", pady=(4, 0))
+        self.kb_use_btn = ttk.Button(f, text="Choose the advised model", command=self.use_advised)
+        self.kb_task = None               # `dofit kb add` process
+        self.kb_info = {}                 # pack name -> number of documents
+        self.hw = None
+        self._want = None                 # (repo, quant) to select when the search shows it
+        self._list_packs()
+        self.knowledge_changed()
+
+    def pack_name(self):
+        name = self.kb_var.get()
+        return "" if name == NO_PACK else name
+
+    def advice(self):
+        """(repo, quant, why, downloaded index or None), or None before the hardware is read."""
+        if not self.hw:
+            return None
+        vram = sum(g.vram_total for g in self.hw.gpus or [])
+        repo, quant, why = knowledge_model(self.hw.ram_total, vram)
+        return repo, quant, why, find_downloaded(repo, quant, self.local_list)
+
+    def knowledge_changed(self, pick=False):
+        name = self.pack_name()
+        if self.kb_task and self.kb_task.running():
+            return
+        if not name:
+            self.kb_note.set(KB_NONE_NOTE)
+            self.kb_use_btn.pack_forget()
+            return
+        if pick:
+            self.nb.select(self.local_tab)          # a knowledge pack works with Local AI only
+        docs = self.kb_info.get(name)
+        if docs is None:
+            self._bg(self._count_docs, name)
+        text = (f"{name}: {docs}. " if docs is not None else f"{name}: ") + \
+            "Used with Local AI only, so your documents stay on this computer."
+        a = self.advice()
+        if a:
+            repo, quant, why, idx = a
+            text += (f"\nAdvised model for this PC: {model_label(f'hf:{repo}:{quant}')}, {why}."
+                     + (" It is already downloaded." if idx is not None else
+                        " Dofit downloads it when you press Start."))
+            self.kb_use_btn.pack(anchor="w", pady=(4, 0))
+        self.kb_note.set(text)
+
+    def _count_docs(self, name):
+        from . import kb
+        try:
+            p = kb.Pack(kb.pack_path(name))
+            try:
+                n = p.stats()["docs"]
+            finally:
+                p.close()
+        except Exception:
+            return
+        self.kb_info[name] = f"{n:,} document" + ("" if n == 1 else "s")
+        self.ui(self.knowledge_changed)
+
+    def use_advised(self):
+        a = self.advice()
+        if not a:
+            return
+        repo, quant, _, idx = a
+        self.nb.select(self.local_tab)
+        if idx is not None:
+            self.source.set("local")
+            self.show_source()
+            self.local_box.selection_clear(0, "end")
+            self.local_box.selection_set(idx)
+            self.local_box.see(idx)
+        else:
+            self.source.set("hf")
+            self.show_source()
+            self.search_var.set(repo)
+            self._want = (repo, quant)
+            self.search_hf()
+        self.log_line(f"Advised model chosen: {model_label(f'hf:{repo}:{quant}')}. Press Start.")
+
+    def kb_help(self):
+        from . import kb
+        messagebox.showinfo("Dofit: knowledge", KB_HELP.format(root=kb.kb_root()))
+
+    def kb_new(self):
+        self.kb_dialog(None)
+
+    def kb_add(self):
+        name = self.pack_name()
+        if not name:
+            messagebox.showinfo("Dofit", "Choose the knowledge module to add to in the Knowledge "
+                                         "list, or make a new one with New ... .")
+            return
+        self.kb_dialog(name)
+
+    def kb_dialog(self, pack):
+        """Make a knowledge pack, or add to `pack`: a name, then folders, files and websites."""
+        from . import kb, kbcrawl
+        if self.kb_task and self.kb_task.running():
+            messagebox.showinfo("Dofit", "Dofit is still reading documents; wait until it is done.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("New knowledge module" if pack is None else f"Add to {pack}")
+        win.transient(self.root)
+        f = ttk.Frame(win, padding=12)
+        f.pack(fill="both", expand=True)
+        name_var = tk.StringVar(value=pack or "")
+        if pack is None:
+            r = ttk.Frame(f)
+            r.pack(fill="x")
+            ttk.Label(r, text="Name:").pack(side="left")
+            e = ttk.Entry(r, textvariable=name_var, width=28)
+            e.pack(side="left", padx=(4, 0))
+            e.focus_set()
+            ttk.Label(f, text="Letters, digits, - and _, for example: suppliers",
+                      style="Hint.TLabel").pack(anchor="w", pady=(2, 8))
+        ttk.Label(f, text="What should it read?").pack(anchor="w")
+        r = ttk.Frame(f)
+        r.pack(fill="both", expand=True, pady=(4, 0))
+        box = listbox(r, height=7)
+        box.configure(width=60)
+        box.pack(side="left", fill="both", expand=True)
+        col = ttk.Frame(r)
+        col.pack(side="left", fill="y", padx=(6, 0))
+        sources = []
+
+        def put(src):
+            if src and src not in sources:
+                sources.append(src)
+                box.insert("end", src)
+
+        def folder():
+            put(filedialog.askdirectory(parent=win, title="Choose a folder of documents"))
+
+        def files():
+            for p in filedialog.askopenfilenames(
+                    parent=win, title="Choose documents",
+                    filetypes=[("Documents", " ".join("*" + x for x in sorted(kbtext_ext()))),
+                               ("All files", "*.*")]) or ():
+                put(p)
+
+        def site():
+            url = simpledialog.askstring("Website", "Address of the website (for example "
+                                         "www.supplier.com):", parent=win)
+            url = (url or "").strip()
+            if url and not kbcrawl.looks_like_site(url):
+                messagebox.showinfo("Dofit", f"{url} does not look like a website address.",
+                                    parent=win)
+                return
+            put(url)
+
+        def drop():
+            for i in reversed(box.curselection()):
+                box.delete(i)
+                del sources[i]
+        for text, fn in (("Folder ...", folder), ("Files ...", files), ("Website ...", site),
+                         ("Remove", drop)):
+            ttk.Button(col, text=text, command=fn).pack(fill="x", pady=(0, 4))
+        autowrap(ttk.Label(f, text="A folder includes its sub-folders. A website: its pages "
+                                   "and documents (PDF ...) are read once, at most 1000 files, "
+                                   "keeping to its robots.txt. What Dofit reads stays on this "
+                                   "computer. Big folders and websites can take an hour.",
+                           style="Hint.TLabel", justify="left")).pack(fill="x", pady=(8, 0))
+
+        def ok():
+            name = name_var.get().strip()
+            if not PACK_NAME_RE.match(name):
+                messagebox.showinfo("Dofit", "Give it a name: letters, digits, - and _.",
+                                    parent=win)
+                return
+            if pack is None and name in kb.list_packs() and not messagebox.askyesno(
+                    "Dofit", f"There is already a knowledge module called {name}. Add these "
+                             "to it?", parent=win):
+                return
+            if not sources:
+                messagebox.showinfo("Dofit", "Add a folder, files or a website first.", parent=win)
+                return
+            win.destroy()
+            self.kb_build(name, sources)
+        b = ttk.Frame(f)
+        b.pack(fill="x", pady=(10, 0))
+        ttk.Button(b, text="Create" if pack is None else "Add", style="Accent.TButton",
+                   command=ok).pack(side="right")
+        ttk.Button(b, text="Cancel", command=win.destroy).pack(side="right", padx=(0, 6))
+
+    def kb_build(self, name, sources):
+        """`dofit kb add name sources`, its output in the log; the pack is chosen when done."""
+        if self.kb_session and self.kb_session.name == name:
+            self.kb_session.close()
+            self.kb_session = None
+        self.kb_info.pop(name, None)
+        self.nb.select(self.local_tab)              # the log is there
+        self.kb_new_btn.configure(state="disabled")
+        self.kb_add_btn.configure(state="disabled")
+        self.kb_use_btn.pack_forget()
+        self.kb_note.set(f"Reading the documents for {name} ... You can follow it in the log "
+                         "below; the window stays usable meanwhile.")
+        self.log_line(f"> dofit kb add {name} " + " ".join(
+            f'"{s}"' if " " in s else s for s in sources))
+        self.kb_task = Proc(["kb", "add", name, *sources],
+                            lambda t: self.ui(self.write_log, t),
+                            lambda code: self.ui(self._kb_done, name, code))
+
+    def _kb_done(self, name, code):
+        self.kb_new_btn.configure(state="normal")
+        self.kb_add_btn.configure(state="normal")
+        self._list_packs()
+        if code == 0 and name in self.kb_box.cget("values"):
+            self.kb_var.set(name)
+            self.knowledge_changed()
+            messagebox.showinfo("Dofit", f"{name} is ready. Start the advised model under Local "
+                                         "AI and ask your question in the chat.")
+        else:
+            self.knowledge_changed()
+            self.kb_note.set(f"Reading the documents for {name} stopped (code {code}): the log "
+                             "below says why.")
+
     def _list_packs(self):
         from . import kb
         try:
@@ -630,6 +926,7 @@ class App:
         try:
             from . import hardware
             hw = hardware.detect()
+            self.hw = hw
             text = f"This PC: {gb(hw.ram_total)} RAM ({gb(hw.ram_available)} free), " \
                    f"{hw.cpu_threads} CPU threads"
             for g in hw.gpus or []:
@@ -639,6 +936,7 @@ class App:
         except Exception as e:                       # never block the window on this
             text = f"Could not read the hardware: {e}"
         self.ui(self.hw_var.set, text)
+        self.ui(self.knowledge_changed)
 
     def show_source(self):
         for key, fr in self.src_frames.items():
@@ -661,6 +959,9 @@ class App:
         self._bg(work)
 
     def _show_repos(self, repos, err):
+        want = self._want and self._want[0]
+        if want and not err and want not in repos:
+            repos = [want] + list(repos)
         self.repo_list.delete(0, "end")
         if err:
             self.repo_list.insert("end", f"Search failed: {err}")
@@ -668,6 +969,11 @@ class App:
             self.repo_list.insert("end", "No GGUF chat models found; try another word.")
         for r in repos:
             self.repo_list.insert("end", r)
+        if want in repos:
+            i = list(repos).index(want)
+            self.repo_list.selection_set(i)
+            self.repo_list.see(i)
+            self.load_variants()
 
     def selected_repo(self):
         sel = self.repo_list.curselection()
@@ -702,7 +1008,9 @@ class App:
         if err or not vs:
             self.quant_var.set(f"error: {err}" if err else "no GGUF files in this repo")
             return
-        pick = next((i for i, v in enumerate(vs) if v.quant.upper() == "Q4_K_M"), len(vs) // 2)
+        quant = self._want[1] if self._want and self._want[0] == repo else "Q4_K_M"
+        self._want = None
+        pick = next((i for i, v in enumerate(vs) if v.quant.upper() == quant.upper()), len(vs) // 2)
         self.quant_var.set(labels[pick])
 
     def refresh_local(self):
@@ -728,6 +1036,8 @@ class App:
             self.local_box.insert("end", "No models found. Pick one on Hugging Face instead.")
         for label, _ in found:
             self.local_box.insert("end", label)
+        if hasattr(self, "kb_note"):
+            self.knowledge_changed()
 
     def browse(self):
         path = filedialog.askopenfilename(
@@ -1386,6 +1696,12 @@ class App:
             if not messagebox.askyesno("Dofit", "A model is running. Stop it and quit?"):
                 return
             self.server.stop()
+        if self.kb_task and self.kb_task.running():
+            if not messagebox.askyesno("Dofit", "Dofit is still reading documents for a knowledge "
+                                       "module. Stop it and quit? (What is read so far is kept; "
+                                       "Add ... again finishes it.)"):
+                return
+            self.kb_task.stop()
         if self.task and self.task.running():
             self.task.stop()
         if self.kb_session:

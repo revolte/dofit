@@ -67,3 +67,30 @@ class Disk(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KnowledgeAdvice(unittest.TestCase):
+    """The model advised with a knowledge pack, and finding it among the downloaded ones."""
+
+    def test_advice_follows_the_memory(self):
+        big = gui.knowledge_model(30e9, 8e9)
+        self.assertEqual(big[:2], ("unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF", "Q4_K_M"))
+        self.assertEqual(gui.knowledge_model(8e9, 24e9)[0], "unsloth/Qwen3-4B-Instruct-2507-GGUF")
+        self.assertEqual(gui.knowledge_model(16e9, 0)[0], "unsloth/Qwen3-4B-Instruct-2507-GGUF")
+        self.assertEqual(gui.knowledge_model(4e9, 0)[0], "unsloth/Qwen3-1.7B-GGUF")
+
+    def test_advised_model_found_when_downloaded(self):
+        models = [("a", "/m/Qwen3-4B-Q6_K.gguf"),
+                  ("b", "/m/unsloth/Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf"),
+                  ("c", "/m/Big-Q4_K_M-00001-of-00002.gguf")]
+        self.assertEqual(gui.find_downloaded("unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF",
+                                             "Q4_K_M", models), 1)
+        self.assertIsNone(gui.find_downloaded("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Q4_K_M",
+                                              models))
+        self.assertEqual(gui.find_downloaded("x/Big-GGUF", "Q4_K_M", models), 2)
+
+    def test_pack_names(self):
+        for ok in ("instrumar", "suppliers_2026", "a-b"):
+            self.assertTrue(gui.PACK_NAME_RE.match(ok))
+        for bad in ("", "../x", "my pack", "-x", "a/b"):
+            self.assertFalse(gui.PACK_NAME_RE.match(bad))

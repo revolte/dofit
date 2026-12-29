@@ -156,8 +156,14 @@ install; on Linux, tkinter may be a separate package (`sudo apt install python3-
   `~/.config/dofit/gui.json`, readable only by you.
 
 The chat on the right talks to whichever tab is open, and shows a model's reasoning in grey.
-**Knowledge** above it picks a [knowledge pack](#answer-from-your-own-documents-knowledge-packs) for
-the local model to answer from, with its sources under each answer.
+
+**1. Your knowledge (optional)**, at the top left, comes before the model: it picks a
+[knowledge pack](#answer-from-your-own-documents-knowledge-packs) for the local model to answer
+from, with its sources under each answer. Once one is chosen, the window advises the model for
+it on your PC (Qwen3-30B-A3B Instruct with 24 GB of memory or more, Qwen3-4B Instruct from
+6 GB, Qwen3-1.7B below), and **Choose the advised model** selects it, from your downloaded
+models or Hugging Face. **New ...** makes a pack from folders, files and websites, **Add ...**
+adds more to the chosen one, and **Help** says how it all works.
 
 `dofit gui --shortcut` adds Dofit to your app menu (Show Apps on GNOME, the menu on KDE and
 others) or, on Windows, to the Start menu, so you can open it without a terminal.
@@ -201,8 +207,8 @@ dofit kb serve suppliers                      # then chat at http://localhost:80
 - **Chatting:** `dofit kb serve` puts the pack between you and the model `dofit run` started:
   open http://localhost:8081 for llama-server's chat page, or point any OpenAI-compatible app at
   http://localhost:8081/v1. Each answer ends with the sources it cited. In the window, choose
-  the pack under **Knowledge** (used with Local AI only, so documents are never sent to a
-  cloud service).
+  the pack under **1. Your knowledge** (used with Local AI only, so documents are never sent to
+  a cloud service); **New ...** and **Add ...** there do what `dofit kb add` does.
 - **Sharing:** `dofit kb export suppliers` writes one file (`suppliers.dofit-pack.zip`: the
   passages and their index; `--with-files` adds the downloaded originals). It lists the
   sources first: everything in those documents goes with the file, so keep price lists and
