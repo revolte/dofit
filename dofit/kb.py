@@ -413,14 +413,25 @@ class Embedder:
                "-c", "4096", "-b", "4096", "-ub", "4096", "-np", "1", "-ngl", ngl]
         if "qwen3" in os.path.basename(path).lower():
             cmd += ["--pooling", "last"]
+        env = None
+        if ngl == "0":
+            # -ngl 0 still makes a GPU build set up the GPU, which fails when the chat model has
+            # filled it (CUDA out of memory, 2026-12-28): keep the GPU out of it altogether
+            if "--device" in engines.server_help(found[0][1]):
+                cmd += ["--device", "none"]
+            else:
+                env = {"CUDA_VISIBLE_DEVICES": ""}
         os.makedirs(LOG_DIR, exist_ok=True)
         where = "GPU" if ngl != "0" else "CPU"
         self.log(f"Starting the embedding model on the {where} ...")
         proc, err = launch(cmd, os.path.join(LOG_DIR, "embedding-server.log"), port, "127.0.0.1",
-                           timeout=300)
+                           timeout=300, env=env)
         if err:
             proc.kill()
-            raise OSError(f"the embedding model did not start: {err.strip()[-500:]}")
+            # the log ends in a crash trace: its first error line says more than its tail
+            first = next((ln.strip() for ln in err.splitlines()
+                          if re.search(r"\berror\b|out of memory|failed", ln, re.I)), "")
+            raise OSError(f"the embedding model did not start: {first or err.strip()[-500:]}")
         self.proc, self.url = proc, f"http://127.0.0.1:{port}"
         return self
 
@@ -1014,7 +1025,8 @@ def _embed_step(pack, a):
         print(f"Meaning search ready ({n} passages).")
     except (OSError, ValueError) as e:
         print(f"Meaning search not ready: {e}\n  Keyword search works now; run `dofit kb update "
-              f"{pack.name}` when llama-server is installed to add it.")
+              f"{pack.name}` to add it once that is solved (llama-server installed, or GPU "
+              f"memory free).")
     except SystemExit as e:              # hf errors end with sys.exit(message)
         print(f"Meaning search not ready: {e}")
 
