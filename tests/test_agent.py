@@ -684,6 +684,23 @@ class PageTests(Base):
         self.assertEqual(hub2.chats[cid].title, "Draft a reply to Fatima")
         self.assertEqual(len(hub2.chats[cid].history), 4)   # question, call, result, answer
 
+    def test_yes_the_moment_the_card_shows(self):
+        hub = agentweb.Hub(self.ag)
+        chat = hub.new()
+        said = []
+        add = chat.add_log
+
+        def click_at_once(item):
+            add(item)
+            if item["type"] == "confirm":
+                said.append(hub.answer_action(chat, item["id"], True))
+        chat.add_log = click_at_once
+        action = {"id": "c1", "title": "Save a draft", "detail": "Bonjour"}
+        hub._emit(chat, {"type": "confirm", **action})
+        self.assertEqual(said, [True])
+        self.assertTrue(hub._approve(chat, action))
+        self.assertEqual(chat.pending, {})
+
     def test_api_for_other_programs(self):
         self.fm.script.append(("text", "Bonjour !"))
         auth = {"Authorization": "Bearer " + self.srv.token, "X-Dofit": ""}

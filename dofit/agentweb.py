@@ -188,6 +188,7 @@ class Hub:
             chat.push({"type": "live_reset"})
         elif t == "confirm":
             self._flush_live(chat)
+            chat.pending[ev["id"]] = [threading.Event(), False]    # before the card shows: a click can come at once
             chat.add_log({"type": "confirm", "id": ev["id"], "title": ev["title"],
                           "detail": ev["detail"], "state": "pending"})
             self._status(chat, "Waiting for your answer")
@@ -214,8 +215,7 @@ class Hub:
                 chat.add_log({"type": "answer", "text": ev["text"].strip()})
 
     def _approve(self, chat, action):
-        ev = threading.Event()
-        chat.pending[action["id"]] = [ev, False]
+        ev = chat.pending.setdefault(action["id"], [threading.Event(), False])[0]
         deadline = time.time() + APPROVAL_WAIT
         while not ev.wait(1):
             if chat.stop or time.time() > deadline:
